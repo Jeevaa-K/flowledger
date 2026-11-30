@@ -216,29 +216,34 @@ export const ProfileModule = {
     if (openConvBtn && convModal) {
       openConvBtn.addEventListener('click', () => {
         convModal.classList.add('open');
+        this.setupConverterDropdowns();
         this.updateConverterCalc();
       });
     }
     if (closeConvBtn && convModal) {
-      closeConvBtn.addEventListener('click', () => {
-        convModal.classList.remove('open');
+      closeConvBtn.addEventListener('click', () => convModal.classList.remove('open'));
+    }
+    if (convModal && !convModal._backdropInit) {
+      convModal._backdropInit = true;
+      convModal.addEventListener('click', (e) => {
+        if (e.target === convModal) convModal.classList.remove('open');
       });
     }
 
     const convAmt = document.getElementById('convAmount');
-    const convFrom = document.getElementById('convFrom');
-    const convTo = document.getElementById('convTo');
     const convSwap = document.getElementById('convSwapBtn');
 
-    [convAmt, convFrom, convTo].forEach(el => {
-      if (el) el.addEventListener('input', () => this.updateConverterCalc());
-    });
+    if (convAmt) convAmt.addEventListener('input', () => this.updateConverterCalc());
 
-    if (convSwap && convFrom && convTo) {
+    if (convSwap) {
       convSwap.addEventListener('click', () => {
-        const temp = convFrom.value;
-        convFrom.value = convTo.value;
-        convTo.value = temp;
+        const fromEl = document.getElementById('convFrom');
+        const toEl = document.getElementById('convTo');
+        if (!fromEl || !toEl) return;
+        const temp = fromEl.value;
+        fromEl.value = toEl.value;
+        toEl.value = temp;
+        this._syncConvUI && this._syncConvUI();
         this.updateConverterCalc();
       });
     }
@@ -280,6 +285,211 @@ export const ProfileModule = {
     }
   },
 
+  setupConverterDropdowns() {
+    const currencies = [
+      { code: 'USD', symbol: '$',    name: 'US Dollar' },
+      { code: 'EUR', symbol: '€',    name: 'Euro' },
+      { code: 'GBP', symbol: '£',    name: 'British Pound' },
+      { code: 'INR', symbol: '₹',    name: 'Indian Rupee' },
+      { code: 'AED', symbol: 'د.إ',  name: 'UAE Dirham' },
+      { code: 'CAD', symbol: 'C$',   name: 'Canadian Dollar' },
+      { code: 'AUD', symbol: 'A$',   name: 'Australian Dollar' },
+      { code: 'SGD', symbol: 'S$',   name: 'Singapore Dollar' },
+      { code: 'JPY', symbol: '¥',    name: 'Japanese Yen' },
+      { code: 'CHF', symbol: 'Fr',   name: 'Swiss Franc' }
+    ];
+    const types = ['From', 'To'];
+
+    const closeAll = () => {
+      types.forEach(t => {
+        const m = document.getElementById(`conv${t}Menu`);
+        const b = document.getElementById(`conv${t}Btn`);
+        if (m) m.style.display = 'none';
+        if (b) b.setAttribute('aria-expanded', 'false');
+      });
+    };
+
+    const updateBtnUI = (type, code) => {
+      const c = currencies.find(x => x.code === code) || { code, symbol: code, name: code };
+      const badge = document.getElementById(`conv${type}Badge`);
+      const codeEl = document.getElementById(`conv${type}Code`);
+      const nameEl = document.getElementById(`conv${type}Name`);
+      if (badge)  badge.textContent  = c.symbol;
+      if (codeEl) codeEl.textContent = c.code;
+      if (nameEl) nameEl.textContent = c.name;
+      if (type === 'From') {
+        const sym = document.getElementById('convCurrSymbol');
+        if (sym) sym.textContent = c.symbol;
+      }
+      // Update active state in menu
+      const listEl = document.getElementById(`conv${type}List`);
+      if (listEl) {
+        listEl.querySelectorAll('.cc-opt').forEach(opt => {
+          const isActive = opt.dataset.code === code;
+          opt.classList.toggle('active', isActive);
+          opt.setAttribute('aria-selected', String(isActive));
+        });
+      }
+    };
+
+    const selectCurrency = (type, code) => {
+      const sel = document.getElementById(`conv${type}`);
+      if (sel) sel.value = code;
+      updateBtnUI(type, code);
+      closeAll();
+      this.updateConverterCalc();
+    };
+
+    const renderList = (type) => {
+      const listEl = document.getElementById(`conv${type}List`);
+      const sel    = document.getElementById(`conv${type}`);
+      if (!listEl) return;
+      const current = sel ? sel.value : '';
+      listEl.innerHTML = '';
+
+      currencies.forEach(c => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `cc-opt${c.code === current ? ' active' : ''}`;
+        btn.setAttribute('role', 'option');
+        btn.setAttribute('aria-selected', String(c.code === current));
+        btn.dataset.code = c.code;
+
+        // Symbol badge
+        const sym = document.createElement('span');
+        sym.className = 'cc-opt-sym';
+        sym.textContent = c.symbol;
+
+        // Label wrapper
+        const label = document.createElement('span');
+        label.className = 'cc-opt-label';
+
+        const code = document.createElement('span');
+        code.className = 'cc-opt-code';
+        code.textContent = c.code;
+
+        const name = document.createElement('span');
+        name.className = 'cc-opt-name';
+        name.textContent = c.name;
+
+        label.appendChild(code);
+        label.appendChild(name);
+
+        // Checkmark SVG
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('class', 'cc-opt-check');
+        svg.setAttribute('viewBox', '0 0 24 24');
+        svg.setAttribute('fill', 'none');
+        svg.setAttribute('stroke', 'currentColor');
+        svg.setAttribute('stroke-width', '2.5');
+        svg.setAttribute('stroke-linecap', 'round');
+        svg.setAttribute('stroke-linejoin', 'round');
+        const pl = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+        pl.setAttribute('points', '20 6 9 17 4 12');
+        svg.appendChild(pl);
+
+        btn.appendChild(sym);
+        btn.appendChild(label);
+        btn.appendChild(svg);
+
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          selectCurrency(type, c.code);
+        });
+        listEl.appendChild(btn);
+      });
+    };
+
+    // Initialise each dropdown
+    types.forEach(type => {
+      const btn  = document.getElementById(`conv${type}Btn`);
+      const menu = document.getElementById(`conv${type}Menu`);
+      const sel  = document.getElementById(`conv${type}`);
+
+      renderList(type);
+      if (sel) updateBtnUI(type, sel.value);
+
+      if (btn && menu && !btn._ccInit) {
+        btn._ccInit = true;
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const isOpen = menu.style.display !== 'none';
+          closeAll();
+          if (!isOpen) {
+            menu.style.display = 'block';
+            btn.setAttribute('aria-expanded', 'true');
+          }
+        });
+      }
+    });
+
+    // Popular pair pills
+    const pills = document.querySelectorAll('.cc-pair-pill');
+    pills.forEach(pill => {
+      if (!pill._ccInit) {
+        pill._ccInit = true;
+        pill.addEventListener('click', () => {
+          const from = pill.dataset.from;
+          const to = pill.dataset.to;
+          const fromSel = document.getElementById('convFrom');
+          const toSel = document.getElementById('convTo');
+          if (fromSel && toSel) {
+            fromSel.value = from;
+            toSel.value = to;
+            this._syncConvUI && this._syncConvUI();
+            this.updateConverterCalc();
+          }
+        });
+      }
+    });
+
+    // Copy result button
+    const copyBtn = document.getElementById('convCopyBtn');
+    if (copyBtn && !copyBtn._ccInit) {
+      copyBtn._ccInit = true;
+      copyBtn.addEventListener('click', async () => {
+        const resEl = document.getElementById('convResultAmount');
+        const textEl = document.getElementById('convCopyText');
+        if (!resEl) return;
+        try {
+          await navigator.clipboard.writeText(resEl.textContent.trim());
+          if (textEl) {
+            const original = textEl.textContent;
+            textEl.textContent = 'Copied!';
+            copyBtn.style.color = 'var(--brand)';
+            setTimeout(() => {
+              textEl.textContent = original;
+              copyBtn.style.color = '';
+            }, 1600);
+          }
+        } catch (e) {
+          console.warn('Copy failed:', e);
+        }
+      });
+    }
+
+    // Global close listeners (once)
+    if (!this._convListeners) {
+      this._convListeners = true;
+      document.addEventListener('click', (e) => {
+        if (!e.target.closest('#convFromDropdown') && !e.target.closest('#convToDropdown')) {
+          closeAll();
+        }
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') closeAll();
+      });
+    }
+
+    // Expose a sync helper used by the swap button
+    this._syncConvUI = () => {
+      types.forEach(type => {
+        const sel = document.getElementById(`conv${type}`);
+        if (sel) updateBtnUI(type, sel.value);
+      });
+    };
+  },
+
   async updateConverterCalc() {
     const amtEl = document.getElementById('convAmount');
     const fromEl = document.getElementById('convFrom');
@@ -288,17 +498,26 @@ export const ProfileModule = {
     const resEl = document.getElementById('convResultAmount');
     if (!amtEl || !fromEl || !toEl || !lineEl || !resEl) return;
 
-    const amount = parseFloat(amtEl.value) || 0;
-    const from = fromEl.value;
-    const to = toEl.value;
+    const val = parseFloat(amtEl.value);
+    const amount = isNaN(val) ? 0 : val;
+    const from = fromEl.value || 'USD';
+    const to = toEl.value || 'INR';
+    const toSym = getCurrencySymbol(to);
 
     try {
       const data = await API.convertCurrency(amount, from, to);
-      const toSym = getCurrencySymbol(to);
       lineEl.textContent = `1 ${from} = ${data.rate} ${to}`;
       resEl.textContent = `${toSym}${data.converted.toLocaleString(CURRENCY_LOCALE[toSym] || 'en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2})}`;
     } catch (err) {
       console.warn('Converter calc error:', err);
+      // Fallback calculation in case of network issue
+      const fallbackRates = { USD: 1.0, EUR: 0.92, GBP: 0.79, INR: 86.50, AED: 3.67, CAD: 1.39, AUD: 1.52, SGD: 1.34, JPY: 153.20, CHF: 0.88 };
+      const fromRate = fallbackRates[from] || 1.0;
+      const toRate = fallbackRates[to] || 1.0;
+      const rate = parseFloat((toRate / fromRate).toFixed(4));
+      const converted = parseFloat((amount * rate).toFixed(2));
+      lineEl.textContent = `1 ${from} = ${rate} ${to}`;
+      resEl.textContent = `${toSym}${converted.toLocaleString(CURRENCY_LOCALE[toSym] || 'en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2})}`;
     }
   }
 };

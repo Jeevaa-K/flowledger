@@ -1,5 +1,5 @@
 // FlowLedger Progressive Web App Service Worker
-const VERSION = '2.1.0';
+const VERSION = '2.1.2';
 const CACHE_NAME = `flowledger-v${VERSION}`;
 
 const PRECACHE_ASSETS = [

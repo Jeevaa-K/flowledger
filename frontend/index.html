@@ -35,7 +35,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="css/style.css" />
+  <link rel="stylesheet" href="css/style.css?v=2.1.2" />
   <link rel="manifest" href="manifest.json" />
   <script src="js/chart.min.js"></script>
 
@@ -183,7 +183,7 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14" style="vertical-align:middle;margin-right:4px"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg>Next month: <span id="forecastAmt">₹0</span>
       </div>
 
-      <button class="currency-converter-btn" id="openConverterBtn" title="Currency Converter & FX Rates" aria-label="Open currency converter" type="button" style="background:transparent;border:none;cursor:pointer;font-size:17px;padding:6px;border-radius:8px;display:flex;align-items:center;justify-content:center;color:var(--text-secondary)">
+      <button class="currency-converter-btn" id="openConverterBtn" title="Currency Converter & FX Rates" aria-label="Open currency converter" type="button">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
       </button>
 
@@ -2375,56 +2375,131 @@
 
 <!-- CURRENCY CONVERTER MODAL -->
 <div class="modal-overlay" id="currencyConverterModal" role="dialog" aria-modal="true" aria-labelledby="converterModalTitle">
-  <div class="modal">
+  <div class="modal cc-modal">
+
+    <!-- Header -->
     <div class="modal-header">
-      <div class="modal-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="22" height="22"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg></div>
-      <h2 class="modal-title" id="converterModalTitle">Currency Converter</h2>
-      <button class="modal-close" id="closeConverterModal">×</button>
-    </div>
-    <div class="form-grid">
-      <div class="form-group span2">
-        <label>Amount</label>
-        <input type="number" id="convAmount" placeholder="100.00" value="100" min="0" step="any" />
+      <div class="modal-icon cc-header-icon">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="22" height="22"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
       </div>
-      <div class="form-group">
-        <label>From</label>
-        <select id="convFrom">
-          <option value="USD" selected>$ USD (US Dollar)</option>
-          <option value="EUR">€ EUR (Euro)</option>
-          <option value="GBP">£ GBP (British Pound)</option>
-          <option value="INR">₹ INR (Indian Rupee)</option>
-          <option value="AED">د.إ AED (UAE Dirham)</option>
-          <option value="CAD">C$ CAD (Canadian Dollar)</option>
-          <option value="AUD">A$ AUD (Australian Dollar)</option>
-          <option value="SGD">S$ SGD (Singapore Dollar)</option>
-          <option value="JPY">¥ JPY (Japanese Yen)</option>
-          <option value="CHF">Fr CHF (Swiss Franc)</option>
+      <div class="cc-header-info">
+        <h2 class="modal-title" id="converterModalTitle">Currency Converter</h2>
+        <p class="cc-subtitle">Real-time exchange rates & FX calculator</p>
+      </div>
+      <button class="modal-close" id="closeConverterModal" type="button" aria-label="Close">×</button>
+    </div>
+
+    <!-- Amount Input Section -->
+    <div class="form-group cc-amount-group">
+      <label for="convAmount">Amount to Convert</label>
+      <div class="input-prefix cc-amount-wrap">
+        <span class="cc-amount-sym" id="convCurrSymbol">$</span>
+        <input type="number" id="convAmount" class="cc-amount-input" placeholder="0.00" value="100" min="0" step="any" autocomplete="off" />
+      </div>
+    </div>
+
+    <!-- Currency Pair Row -->
+    <div class="cc-pair-row">
+
+      <!-- FROM -->
+      <div class="cc-pair-field" id="convFromDropdown">
+        <label class="cc-field-label">From</label>
+        <button class="cc-sel-btn" id="convFromBtn" type="button" aria-haspopup="listbox" aria-expanded="false">
+          <span class="cc-sel-sym" id="convFromBadge">$</span>
+          <span class="cc-sel-info">
+            <span class="cc-sel-code" id="convFromCode">USD</span>
+            <span class="cc-sel-name" id="convFromName">US Dollar</span>
+          </span>
+          <svg class="cc-sel-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" width="13" height="13"><polyline points="6 9 12 15 18 9"/></svg>
+        </button>
+        <div class="cc-menu" id="convFromMenu" role="listbox" style="display:none">
+          <div class="cc-menu-title">Select Currency</div>
+          <div class="cc-menu-list" id="convFromList"></div>
+        </div>
+        <select id="convFrom" aria-hidden="true" tabindex="-1" style="display:none">
+          <option value="USD" selected>USD</option>
+          <option value="EUR">EUR</option>
+          <option value="GBP">GBP</option>
+          <option value="INR">INR</option>
+          <option value="AED">AED</option>
+          <option value="CAD">CAD</option>
+          <option value="AUD">AUD</option>
+          <option value="SGD">SGD</option>
+          <option value="JPY">JPY</option>
+          <option value="CHF">CHF</option>
         </select>
       </div>
-      <div class="form-group">
-        <label>To</label>
-        <select id="convTo">
-          <option value="INR" selected>₹ INR (Indian Rupee)</option>
-          <option value="USD">$ USD (US Dollar)</option>
-          <option value="EUR">€ EUR (Euro)</option>
-          <option value="GBP">£ GBP (British Pound)</option>
-          <option value="AED">د.إ AED (UAE Dirham)</option>
-          <option value="CAD">C$ CAD (Canadian Dollar)</option>
-          <option value="AUD">A$ AUD (Australian Dollar)</option>
-          <option value="SGD">S$ SGD (Singapore Dollar)</option>
-          <option value="JPY">¥ JPY (Japanese Yen)</option>
-          <option value="CHF">Fr CHF (Swiss Franc)</option>
+
+      <!-- Swap -->
+      <button class="cc-swap-btn" id="convSwapBtn" type="button" title="Swap currencies" aria-label="Swap currencies">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" width="16" height="16">
+          <path d="M7 16V4m0 0L3 8m4-4l4 4"/>
+          <path d="M17 8v12m0 0l4-4m-4 4l-4-4"/>
+        </svg>
+      </button>
+
+      <!-- TO -->
+      <div class="cc-pair-field" id="convToDropdown">
+        <label class="cc-field-label">To</label>
+        <button class="cc-sel-btn" id="convToBtn" type="button" aria-haspopup="listbox" aria-expanded="false">
+          <span class="cc-sel-sym" id="convToBadge">₹</span>
+          <span class="cc-sel-info">
+            <span class="cc-sel-code" id="convToCode">INR</span>
+            <span class="cc-sel-name" id="convToName">Indian Rupee</span>
+          </span>
+          <svg class="cc-sel-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" width="13" height="13"><polyline points="6 9 12 15 18 9"/></svg>
+        </button>
+        <div class="cc-menu" id="convToMenu" role="listbox" style="display:none">
+          <div class="cc-menu-title">Select Currency</div>
+          <div class="cc-menu-list" id="convToList"></div>
+        </div>
+        <select id="convTo" aria-hidden="true" tabindex="-1" style="display:none">
+          <option value="INR" selected>INR</option>
+          <option value="USD">USD</option>
+          <option value="EUR">EUR</option>
+          <option value="GBP">GBP</option>
+          <option value="AED">AED</option>
+          <option value="CAD">CAD</option>
+          <option value="AUD">AUD</option>
+          <option value="SGD">SGD</option>
+          <option value="JPY">JPY</option>
+          <option value="CHF">CHF</option>
         </select>
       </div>
     </div>
-    <div class="converter-result-box" id="convResultBox" style="margin:16px 0;padding:16px;background:var(--surface-sunken);border-radius:12px;border:1px solid var(--border);text-align:center">
-      <div style="font-size:12px;color:var(--text-tertiary)" id="convRateLine">1 USD = 84.50 INR</div>
-      <div style="font-size:26px;font-weight:800;font-family:'JetBrains Mono',monospace;color:var(--text-primary);margin:6px 0" id="convResultAmount">₹8,450.00</div>
-      <div style="font-size:11px;color:var(--text-secondary)">Calculated with live exchange rate</div>
+
+    <!-- Quick Presets -->
+    <div class="cc-quick-pairs">
+      <span class="cc-quick-title">Popular:</span>
+      <button type="button" class="cc-pair-pill" data-from="USD" data-to="INR">USD → INR</button>
+      <button type="button" class="cc-pair-pill" data-from="EUR" data-to="USD">EUR → USD</button>
+      <button type="button" class="cc-pair-pill" data-from="GBP" data-to="USD">GBP → USD</button>
+      <button type="button" class="cc-pair-pill" data-from="AED" data-to="INR">AED → INR</button>
+      <button type="button" class="cc-pair-pill" data-from="USD" data-to="CAD">USD → CAD</button>
     </div>
-    <button class="btn-ghost full" id="convSwapBtn" type="button" style="display:flex;align-items:center;justify-content:center;gap:6px">
-      <span>⇄</span> Swap Currencies
-    </button>
+
+    <!-- Result Card -->
+    <div class="cc-result-card" id="convResultBox">
+      <div class="cc-result-top">
+        <div class="cc-result-rate-badge" id="convRateLine">1 USD = 84.50 INR</div>
+        <div class="cc-live-badge">
+          <span class="cc-pulse-dot"></span>
+          Live FX Rate
+        </div>
+      </div>
+      <div class="cc-result-amount-row">
+        <div class="cc-result-amount" id="convResultAmount">₹8,450.00</div>
+        <button type="button" class="cc-copy-btn" id="convCopyBtn" title="Copy converted amount" aria-label="Copy converted amount">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="13" height="13"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+          <span id="convCopyText">Copy</span>
+        </button>
+      </div>
+      <div class="cc-result-footer">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="12" height="12"><circle cx="12" cy="12" r="10"/><path d="M12 8v4l3 3"/></svg>
+        <span>Real-time interbank foreign exchange rate</span>
+      </div>
+    </div>
+
   </div>
 </div>
 
