@@ -539,8 +539,8 @@ const UI = {
             <div class="budget-cat">${typeIcon[a.type]||typeIcon.other} ${escapeHtml(a.name)} ${currBadge}</div>
           </div>
           <div style="display:flex;gap:4px">
-            <button class="txn-btn edit" data-action="edit-account" data-id="${a.id}" title="Edit">${Icons.edit(13)}</button>
-            <button class="budget-delete" data-action="del-account" data-id="${a.id}"></button>
+            <button class="txn-btn edit" data-action="edit-account" data-id="${a.id}" title="Edit Account">${Icons.edit(13)}</button>
+            <button class="txn-btn del budget-delete" data-action="del-account" data-id="${a.id}" title="Delete Account">${Icons.x(13)}</button>
           </div>
         </div>
         <div class="budget-amounts">
@@ -659,8 +659,8 @@ const UI = {
         <div class="txn-date-col">${t.date}</div>
         <div class="txn-amount ${isIncome?'inc':'exp'}">${amountHtml}</div>
         <div class="txn-actions">
-          <button class="txn-btn edit" data-action="edit-txn" data-id="${t.id}" aria-label="Edit ${escapeHtml(t.description)}"></button>
-          <button class="txn-btn del"  data-action="del-txn"  data-id="${t.id}" aria-label="Delete ${escapeHtml(t.description)}"></button>
+          <button class="txn-btn edit" data-action="edit-txn" data-id="${t.id}" aria-label="Edit ${escapeHtml(t.description)}" title="Edit">${Icons.edit(13)}</button>
+          <button class="txn-btn del"  data-action="del-txn"  data-id="${t.id}" aria-label="Delete ${escapeHtml(t.description)}" title="Delete">${Icons.x(13)}</button>
         </div>
       </div>`;
     }).join('');
@@ -691,7 +691,7 @@ const UI = {
             <div class="budget-cat-dot" style="background:${CAT_COLORS[b.category]||'#94A3B8'}"></div>
             <div class="budget-cat">${CAT_EMOJIS[b.category]||''} ${escapeHtml(b.category)}</div>
           </div>
-          <button class="budget-delete" data-action="del-budget" data-id="${b.id}"></button>
+          <button class="txn-btn del budget-delete" data-action="del-budget" data-id="${b.id}" title="Delete Budget">${Icons.x(13)}</button>
         </div>
         <div class="budget-amounts">
           <span>Spent: <span>${fmt(spent)}</span></span>
@@ -778,8 +778,8 @@ const UI = {
             <div class="goal-date">${g.date ? 'Target: ' + getLocalDateString(g.date) : 'No deadline'}</div>
           </div>
           <div style="display:flex;gap:4px">
-            <button class="txn-btn edit" data-action="edit-goal" data-id="${g.id}" title="Edit"></button>
-            <button class="goal-delete"  data-action="del-goal"  data-id="${g.id}"></button>
+            <button class="txn-btn edit" data-action="edit-goal" data-id="${g.id}" title="Edit Goal">${Icons.edit(13)}</button>
+            <button class="txn-btn del goal-delete"  data-action="del-goal"  data-id="${g.id}" title="Delete Goal">${Icons.x(13)}</button>
           </div>
         </div>
         <div class="goal-amounts">
