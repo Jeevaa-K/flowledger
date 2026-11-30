@@ -11,19 +11,25 @@
   "theme_color": "#6366F1",
   "icons": [
     {
-      "src": "favicon-192.png",
+      "src": "/favicon-192.png",
       "sizes": "192x192",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
     },
     {
-      "src": "favicon-512.png",
+      "src": "/favicon-512.png",
       "sizes": "512x512",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
     },
     {
-      "src": "favicon.svg",
+      "src": "/favicon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/favicon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any"
@@ -36,14 +42,14 @@
       "short_name": "Add Expense",
       "description": "Quickly record a new transaction",
       "url": "/#add-transaction",
-      "icons": [{ "src": "favicon-192.png", "sizes": "192x192" }]
+      "icons": [{ "src": "/favicon-192.png", "sizes": "192x192" }]
     },
     {
       "name": "AI Assistant",
       "short_name": "AI Advisor",
       "description": "Chat with your AI financial advisor",
       "url": "/#page-ai",
-      "icons": [{ "src": "favicon-192.png", "sizes": "192x192" }]
+      "icons": [{ "src": "/favicon-192.png", "sizes": "192x192" }]
     }
   ],
   "lang": "en",
