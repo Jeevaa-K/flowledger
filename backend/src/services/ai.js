@@ -132,25 +132,28 @@ function redactSensitiveText(text) {
     .replace(/\b\d{8,20}\b/g, '[REDACTED_NUMBER]');
 }
 
-// ── Langfuse (off by default; requires explicit LANGFUSE_ENABLED=true) ────
+// ── Langfuse v4 (native OpenTelemetry OTLP ingestion) ───────────
 let langfuse = null;
-if (
-  process.env.LANGFUSE_ENABLED === 'true' &&
+const isLangfuseConfigured =
   process.env.LANGFUSE_PUBLIC_KEY &&
   process.env.LANGFUSE_PUBLIC_KEY.startsWith('pk-lf-') &&
   !process.env.LANGFUSE_PUBLIC_KEY.includes('your-') &&
   process.env.LANGFUSE_SECRET_KEY &&
   process.env.LANGFUSE_SECRET_KEY.startsWith('sk-lf-') &&
-  !process.env.LANGFUSE_SECRET_KEY.includes('your-') &&
+  !process.env.LANGFUSE_SECRET_KEY.includes('your-');
+
+if (
+  isLangfuseConfigured &&
+  process.env.LANGFUSE_ENABLED !== 'false' &&
   process.env.NODE_ENV !== 'test'
 ) {
-  const { Langfuse } = require('langfuse'); // loaded only when tracing is explicitly enabled
-  langfuse = new Langfuse({
+  const { LangfuseClient } = require('./langfuse');
+  langfuse = new LangfuseClient({
     publicKey: process.env.LANGFUSE_PUBLIC_KEY,
     secretKey: process.env.LANGFUSE_SECRET_KEY,
     baseUrl: process.env.LANGFUSE_HOST || 'https://cloud.langfuse.com'
   });
-  console.log('Langfuse tracing enabled');
+  console.log('Langfuse v4 tracing enabled');
 }
 
 module.exports = {

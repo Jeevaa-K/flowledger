@@ -255,7 +255,7 @@ STRICT OPERATIONAL RULES:
 
     let trace = null, generation = null;
     if (langfuse) {
-      trace = langfuse.trace({ name: 'nova-chat', input: message, userId: String(req.user.id) });
+      trace = langfuse.trace({ name: 'nova-chat', input: message, userId: String(req.user.id), sessionId });
       generation = trace.generation({ name: `groq-${activeModel}`, model: groqModelChoice, input: [{ role: 'system', content: systemPrompt }, ...history.slice(-8)], modelParameters: { max_tokens: 600, temperature: 0.3 } });
     }
 
@@ -276,6 +276,8 @@ STRICT OPERATIONAL RULES:
       if (llmErr.error?.error?.failed_generation) {
         rawOutput = cleanLLMOutput(llmErr.error.error.failed_generation);
       } else {
+        if (generation) generation.end({ output: String(llmErr.message) });
+        if (trace) trace.update({ output: `Error: ${llmErr.message}` });
         throw llmErr;
       }
     }
