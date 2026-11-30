@@ -27,11 +27,11 @@ if (isProd && (INSECURE_JWT_DEFAULTS.has(JWT_SECRET) || /change_me/i.test(JWT_SE
 }
 
 if (isProd && !process.env.RESEND_API_KEY && !process.env.SMTP_HOST) {
-  console.error('FATAL: Production requires an email provider (RESEND_API_KEY or SMTP_HOST). Refusing to start.');
-  process.exit(1);
+  console.warn('WARN: Production email provider (RESEND_API_KEY or SMTP_HOST) not configured. Password reset emails will be disabled.');
 }
 
-if (isProd && !process.env.APP_URL) {
+const appUrl = process.env.APP_URL || process.env.RENDER_EXTERNAL_URL;
+if (isProd && !appUrl) {
   console.error('FATAL: APP_URL environment variable is required in production. Refusing to start.');
   process.exit(1);
 }
@@ -43,7 +43,7 @@ if (process.env.ENABLE_DEMO === 'true' && !process.env.DEMO_PASSWORD) {
 
 const csv = (v) => (v || '').split(',').map((s) => s.trim()).filter(Boolean);
 const PORT = process.env.PORT || 3001;
-const APP_URL = (process.env.APP_URL || `http://localhost:${PORT}`).replace(/\/+$/, '');
+const APP_URL = (process.env.APP_URL || process.env.RENDER_EXTERNAL_URL || `http://localhost:${PORT}`).replace(/\/+$/, '');
 
 const DEMO_EMAIL = (process.env.DEMO_EMAIL || 'demo@flowledger.app').toLowerCase().trim();
 

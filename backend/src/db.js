@@ -12,6 +12,10 @@ types.setTypeParser(1082, (value) => value);
 //   DB_SSL_CA=<PEM text>            -> trust a specific CA certificate
 function buildSsl() {
   if (!isProd || process.env.DB_SSL === 'false') return false;
+  const dbUrl = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL || '';
+  if (/@dpg-[^.:/]+(?::\d+)?\//.test(dbUrl) || dbUrl.includes('.internal')) {
+    if (!process.env.DB_SSL) return false;
+  }
   if (process.env.DB_SSL_REJECT_UNAUTHORIZED === 'false') return { rejectUnauthorized: false };
   const ssl = { rejectUnauthorized: true };
   if (process.env.DB_SSL_CA) ssl.ca = process.env.DB_SSL_CA.replace(/\\n/g, '\n');

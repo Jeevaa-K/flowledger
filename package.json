@@ -4,9 +4,10 @@
   "description": "FlowLedger — Hybrid Cross-Platform Expense Tracker & AI Advisor (PWA + Capacitor)",
   "private": true,
   "scripts": {
-    "start": "cd backend && npm start",
-    "dev": "cd backend && npm run dev",
-    "test": "cd backend && npm test",
+    "start": "node backend/server.js",
+    "build": "npm --prefix backend install",
+    "dev": "npm --prefix backend run dev",
+    "test": "npm --prefix backend test",
     "cap:add:android": "cap add android",
     "cap:add:ios": "cap add ios",
     "cap:sync": "cap sync",
