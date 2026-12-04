@@ -3,27 +3,47 @@ const PDFDocument = require('pdfkit');
 const { auth } = require('../middleware/auth');
 const { aiLimiter } = require('../middleware/security');
 const { db, pool } = require('../db');
-const { csvField, safeError, pdfSafeText, toDateString, createMonthlyCache } = require('../utils');
-const { groq, createGroqCompletion, hasAiConsent, AI_CONSENT_ERROR } = require('../services/ai');
+const {
+  csvField,
+  safeError,
+  pdfSafeText,
+  toDateString,
+  createMonthlyCache,
+  getUserToday,
+  parseMonthYearQuery,
+  getMonthDateRange,
+  parsePositiveIntId
+} = require('../utils');
+const { normalizeCurrency, convertCurrency } = require('../services/currency');
+const { groq, createGroqCompletion, hasAiConsent } = require('../services/ai');
 const { addPeriod } = require('../jobs/recurring');
 const router = express.Router();
 const auditCache = createMonthlyCache();
 
 // ── CSV Export ────────────────────────────────────────────────
-// Auth token must come from the Authorization header, never a ?token=
-// query string — query params get written to server access logs, browser
-// history, and proxy logs, which would leak a valid JWT. The frontend
-// fetches this as a blob (see api.js) instead of navigating a plain URL,
-// so it can send the header.
 router.get('/export/csv', auth, async (req, res) => {
   const user = req.user;
   try {
     const rows = await db.all('SELECT * FROM transactions WHERE user_id=$1 ORDER BY date DESC', [user.id]);
-    const csv = 'ID,Description,Amount,Type,Category,Date\n' +
-      rows.map(r => [r.id, csvField(r.description), r.amount, csvField(r.type), csvField(r.category), r.date].join(',')).join('\n');
-    res.setHeader('Content-Type', 'text/csv');
-    res.setHeader('Content-Disposition', 'attachment; filename="expenses.csv"');
-    res.send(csv);
+    const todayStr = getUserToday(user.timezone);
+    const lines = ['Date,Type,Category,Description,Amount,OriginalAmount,OriginalCurrency,Notes,Tags'];
+    for (const r of rows) {
+      const tags = Array.isArray(r.tags) ? r.tags.join(';') : '';
+      lines.push([
+        csvField(toDateString(r.date)),
+        csvField(r.type),
+        csvField(r.category),
+        csvField(r.description),
+        r.amount,
+        r.original_amount ?? r.amount,
+        csvField(r.original_currency || ''),
+        csvField(r.notes || ''),
+        csvField(tags)
+      ].join(','));
+    }
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="expenses-${todayStr}.csv"`);
+    res.send('\uFEFF' + lines.join('\r\n'));
   } catch (e) { safeError(res, e, 'CSV export'); }
 });
 
@@ -31,9 +51,12 @@ router.get('/export/csv', auth, async (req, res) => {
 router.get('/burnrate', auth, async (req, res) => {
   try {
     const userId = req.user.id;
-    const now = new Date();
-    const month = req.query.month !== undefined ? parseInt(req.query.month, 10) : (now.getMonth() + 1);
-    const year = req.query.year !== undefined ? parseInt(req.query.year, 10) : now.getFullYear();
+    const tz = req.user?.timezone || 'Asia/Kolkata';
+    const userTodayStr = getUserToday(tz);
+    const [curYear, curMonth, curDay] = userTodayStr.split('-').map(Number);
+
+    const month = req.query.month !== undefined ? parseInt(req.query.month, 10) : curMonth;
+    const year = req.query.year !== undefined ? parseInt(req.query.year, 10) : curYear;
 
     if (!Number.isInteger(month) || month < 1 || month > 12) {
       return res.status(400).json({ error: 'Invalid month (must be an integer between 1 and 12)' });
@@ -42,34 +65,32 @@ router.get('/burnrate', auth, async (req, res) => {
       return res.status(400).json({ error: 'Invalid year (must be an integer between 2000 and 2100)' });
     }
 
-    // Total income & expense for the requested month
+    const ym = `${year}-${String(month).padStart(2, '0')}`;
+    const { start, end } = getMonthDateRange(ym);
+
     const summaryRes = await pool.query(
       `SELECT
          COALESCE(SUM(CASE WHEN type='income'  THEN amount ELSE 0 END),0) AS income,
          COALESCE(SUM(CASE WHEN type='expense' THEN amount ELSE 0 END),0) AS expense
        FROM transactions
-       WHERE user_id=$1 AND TO_CHAR(date,'YYYY-MM')=$2`,
-      [userId, `${year}-${String(month).padStart(2,'0')}`]
+       WHERE user_id=$1 AND date >= $2 AND date <= $3`,
+      [userId, start, end]
     );
 
     const income  = parseFloat(summaryRes.rows[0].income)  || 0;
     const expense = parseFloat(summaryRes.rows[0].expense) || 0;
 
-    // Days elapsed & days in month
-    const daysInMonth = new Date(year, month, 0).getDate();
-    const isCurrentMonth = (month === now.getMonth() + 1 && year === now.getFullYear());
-    const daysElapsed = isCurrentMonth
-      ? Math.max(now.getDate(), 1)
-      : daysInMonth;
+    const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    const isCurrentMonth = (month === curMonth && year === curYear);
+    const daysElapsed = isCurrentMonth ? Math.max(curDay, 1) : daysInMonth;
 
     const dailyRate        = daysElapsed > 0 ? expense / daysElapsed : 0;
     const projectedExpense = dailyRate * daysInMonth;
     const projectedSavings = income - projectedExpense;
-    const daysLeft         = isCurrentMonth ? daysInMonth - now.getDate() : 0;
+    const daysLeft         = isCurrentMonth ? Math.max(daysInMonth - curDay, 0) : 0;
     const budgetLeft       = income - expense;
     const safeDaily        = daysLeft > 0 ? budgetLeft / daysLeft : 0;
 
-    // Pace status: safe / warning / danger
     let pace = 'safe';
     if (income > 0) {
       if (projectedExpense >= income * 0.95) pace = 'danger';
@@ -83,9 +104,8 @@ router.get('/burnrate', auth, async (req, res) => {
       daysElapsed, daysLeft, daysInMonth, safeDaily, pace, isCurrentMonth,
       month, year
     });
-  } catch(e) {
-    console.error('Burn rate error:', e);
-    res.status(500).json({ error: 'Something went wrong. Please try again.' });
+  } catch (e) {
+    safeError(res, e, 'Burn rate');
   }
 });
 
@@ -93,11 +113,20 @@ router.get('/burnrate', auth, async (req, res) => {
 async function handleCashflowForecast(req, res) {
   try {
     const userId = req.user.id;
-    const days = Math.min(Math.max(parseInt(req.query.days) || 30, 7), 90);
-    const accountId = req.query.account_id ? parseInt(req.query.account_id) : null;
+    const tz = req.user?.timezone || 'Asia/Kolkata';
+    const userBase = normalizeCurrency(req.user?.currency || 'INR');
+    const sym = userBase.symbol;
+    const loc = userBase.locale || 'en-US';
+    const days = Math.min(Math.max(parseInt(req.query.days, 10) || 30, 7), 90);
+
+    let accountId = null;
+    if (req.query.account_id !== undefined && req.query.account_id !== '') {
+      accountId = parsePositiveIntId(req.query.account_id);
+      if (!accountId) return res.status(400).json({ error: 'Invalid account_id' });
+    }
     const includeDiscretionary = req.query.discretionary !== 'false';
 
-    // 1. Calculate starting balance
+    // 1. Calculate starting balance consistently (exclude archived accounts AND their transactions)
     let startingBalance = 0;
     let selectedAccount = null;
 
@@ -106,36 +135,44 @@ async function handleCashflowForecast(req, res) {
       if (!acc) return res.status(404).json({ error: 'Account not found' });
       selectedAccount = acc;
 
+      const accCurr = acc.currency ? normalizeCurrency(acc.currency).code : userBase.code;
+      const startBalBase = accCurr === userBase.code
+        ? Number(acc.starting_balance || 0)
+        : convertCurrency(Number(acc.starting_balance || 0), accCurr, userBase.code).converted;
+
       const netRow = await db.get(
         `SELECT COALESCE(SUM(CASE WHEN type='income' THEN amount ELSE -amount END), 0) AS net
          FROM transactions WHERE account_id=$1`,
         [accountId]
       );
-      startingBalance = Number(acc.starting_balance) + parseFloat(netRow?.net || 0);
+      startingBalance = startBalBase + parseFloat(netRow?.net || 0);
     } else {
-      // Net across all non-archived accounts + unassigned transactions
       const accRows = await db.all(
-        'SELECT starting_balance FROM accounts WHERE user_id=$1 AND archived=false',
+        'SELECT id, starting_balance, currency FROM accounts WHERE user_id=$1 AND archived=false',
         [userId]
       );
-      const accountsStartingTotal = accRows.reduce((sum, a) => sum + Number(a.starting_balance || 0), 0);
+      const accountsStartingTotal = (accRows || []).reduce((sum, a) => {
+        const accCurr = a.currency ? normalizeCurrency(a.currency).code : userBase.code;
+        const val = Number(a.starting_balance || 0);
+        return sum + (accCurr === userBase.code ? val : convertCurrency(val, accCurr, userBase.code).converted);
+      }, 0);
       const netRow = await db.get(
         `SELECT COALESCE(SUM(CASE WHEN type='income' THEN amount ELSE -amount END), 0) AS net
-         FROM transactions WHERE user_id=$1`,
+         FROM transactions
+         WHERE user_id=$1
+           AND (account_id IS NULL OR account_id IN (SELECT id FROM accounts WHERE user_id=$1 AND archived=false))`,
         [userId]
       );
       startingBalance = accountsStartingTotal + parseFloat(netRow?.net || 0);
     }
 
-    // 2. Calculate historical daily discretionary burn rate (past 30 days)
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    // 2. Calculate historical daily discretionary burn rate (past 30 days in user's timezone)
+    const todayStr = getUserToday(tz);
+    const today = new Date(`${todayStr}T00:00:00Z`);
     const thirtyDaysAgo = new Date(today);
-    thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
-    const todayStr = today.toISOString().slice(0, 10);
+    thirtyDaysAgo.setUTCDate(thirtyDaysAgo.getUTCDate() - 30);
     const thirtyDaysAgoStr = thirtyDaysAgo.toISOString().slice(0, 10);
 
-    // Get active recurring rules
     const recurringRules = await db.all(
       'SELECT * FROM recurring WHERE user_id=$1 AND active=1',
       [userId]
@@ -154,36 +191,50 @@ async function handleCashflowForecast(req, res) {
     if (accountId) {
       discretionaryQuery += ' AND account_id=$4';
       queryParams.push(accountId);
+    } else {
+      discretionaryQuery += ' AND (account_id IS NULL OR account_id IN (SELECT id FROM accounts WHERE user_id=$1 AND archived=false))';
     }
     const pastExpenseRow = await db.get(discretionaryQuery, queryParams);
     const pastExpenseTotal = parseFloat(pastExpenseRow?.total_expense || 0);
 
-    // Avoid double counting recurring payments
-    let monthlyRecurringExpenseSum = 0;
-    for (const r of applicableRecurring) {
-      if (r.type === 'expense') {
-        const amt = parseFloat(r.amount || 0);
-        if (r.frequency === 'daily') monthlyRecurringExpenseSum += amt * 30;
-        else if (r.frequency === 'weekly') monthlyRecurringExpenseSum += amt * 4.3;
-        else if (r.frequency === 'monthly') monthlyRecurringExpenseSum += amt;
-        else if (r.frequency === 'yearly') monthlyRecurringExpenseSum += amt / 12;
-      }
+    // Subtract actual posted recurring expenses from past 30 days (matched by rule description)
+    // so unposted rules don't artificially suppress real historical discretionary spend.
+    let actualRecurringPast30 = 0;
+    const expenseRuleDescs = applicableRecurring
+      .filter(r => r.type === 'expense' && r.description)
+      .map(r => r.description.trim().toLowerCase());
+    if (expenseRuleDescs.length > 0) {
+      const recMatchedRow = await db.get(
+        `SELECT COALESCE(SUM(amount), 0) AS matched_total
+         FROM transactions
+         WHERE user_id=$1 AND type='expense' AND date >= $2 AND date <= $3
+           AND LOWER(TRIM(description)) = ANY($4)`,
+        [userId, thirtyDaysAgoStr, todayStr, expenseRuleDescs]
+      );
+      actualRecurringPast30 = parseFloat(recMatchedRow?.matched_total || 0);
     }
 
-    const nonRecurringExpensePast30 = Math.max(0, pastExpenseTotal - monthlyRecurringExpenseSum);
+    const nonRecurringExpensePast30 = Math.max(0, pastExpenseTotal - actualRecurringPast30);
     const dailyDiscretionaryBurn = includeDiscretionary ? (nonRecurringExpensePast30 / 30) : 0;
 
     // 3. Project recurring occurrences into the future [today -> today + days]
     const endDate = new Date(today);
-    endDate.setDate(endDate.getDate() + days);
+    endDate.setUTCDate(endDate.getUTCDate() + days);
 
     const scheduledEvents = [];
     for (const r of applicableRecurring) {
-      const amt = parseFloat(r.amount);
+      const ruleCurr = normalizeCurrency(r.original_currency || r.currency || userBase.code).code;
+      const rawAmt = (r.original_amount !== null && r.original_amount !== undefined)
+        ? parseFloat(r.original_amount)
+        : parseFloat(r.amount);
+      const amt = ruleCurr === userBase.code ? rawAmt : convertCurrency(rawAmt, ruleCurr, userBase.code).converted;
       if (!amt || isNaN(amt)) continue;
-      const anchorDay = parseInt(String(r.next_date).slice(8, 10), 10) || 1;
 
-      let cur = new Date(r.next_date + 'T00:00:00Z');
+      const nextDateStr = toDateString(r.next_date);
+      if (!nextDateStr) continue;
+      const anchorDay = parseInt(nextDateStr.slice(8, 10), 10) || 1;
+
+      let cur = new Date(`${nextDateStr}T00:00:00Z`);
       let safetyCounter = 0;
       while (cur < today && safetyCounter < 365) {
         safetyCounter++;
@@ -208,17 +259,15 @@ async function handleCashflowForecast(req, res) {
       }
     }
 
-    // Sort upcoming events chronologically
     scheduledEvents.sort((a, b) => a.date.localeCompare(b.date));
 
-    // Group events by date
     const eventsByDate = {};
     for (const ev of scheduledEvents) {
       if (!eventsByDate[ev.date]) eventsByDate[ev.date] = [];
       eventsByDate[ev.date].push(ev);
     }
 
-    // 4. Day-by-day simulation
+    // 4. Day-by-day simulation (including scheduled recurring items due today on day 0)
     const timeline = [];
     let runningBalance = startingBalance;
     let lowestPoint = { date: todayStr, balance: startingBalance, dayIndex: 0 };
@@ -230,7 +279,7 @@ async function handleCashflowForecast(req, res) {
 
     for (let i = 0; i <= days; i++) {
       const d = new Date(today);
-      d.setDate(d.getDate() + i);
+      d.setUTCDate(d.getUTCDate() + i);
       const dStr = d.toISOString().slice(0, 10);
 
       const dayEvents = eventsByDate[dStr] || [];
@@ -247,16 +296,14 @@ async function handleCashflowForecast(req, res) {
         }
       }
 
-      let dayDiscretionary = 0;
       if (i > 0 && dailyDiscretionaryBurn > 0) {
-        dayDiscretionary = dailyDiscretionaryBurn;
-        dayOutflow += dayDiscretionary;
-        totalDiscretionaryBurn += dayDiscretionary;
+        dayOutflow += dailyDiscretionaryBurn;
+        totalDiscretionaryBurn += dailyDiscretionaryBurn;
       }
 
-      if (i > 0) {
-        runningBalance = runningBalance + dayInflow - dayOutflow;
-      }
+      // Apply scheduled events for every day including today (i === 0),
+      // so timeline balance stays consistent with total_scheduled_income/expense.
+      runningBalance = runningBalance + dayInflow - dayOutflow;
 
       const point = {
         date: dStr,
@@ -274,7 +321,7 @@ async function handleCashflowForecast(req, res) {
       if (runningBalance > highestPoint.balance) {
         highestPoint = { date: dStr, balance: Math.round(runningBalance * 100) / 100, dayIndex: i };
       }
-      if (runningBalance < 0 && !firstOverdraftDate && i > 0) {
+      if (runningBalance < 0 && !firstOverdraftDate) {
         firstOverdraftDate = dStr;
       }
     }
@@ -282,12 +329,13 @@ async function handleCashflowForecast(req, res) {
     const projectedEndingBalance = Math.round(runningBalance * 100) / 100;
     const netChange = Math.round((projectedEndingBalance - startingBalance) * 100) / 100;
 
-    // 5. Radar status determination
+    // 5. Radar status determination (currency-aware safety threshold)
     let status = 'safe';
     let statusTitle = 'Healthy Runway';
     let insight = '';
 
-    const safetyThreshold = Math.max(startingBalance * 0.15, 1000);
+    const minFloor = userBase.code === 'INR' ? 1000 : convertCurrency(1000, 'INR', userBase.code).converted;
+    const safetyThreshold = Math.max(startingBalance * 0.15, minFloor);
 
     if (lowestPoint.balance < 0) {
       status = 'danger';
@@ -297,12 +345,12 @@ async function handleCashflowForecast(req, res) {
     } else if (lowestPoint.balance < safetyThreshold && startingBalance > 0) {
       status = 'warning';
       statusTitle = 'Tight Cash Window';
-      insight = `Notice: Balance will reach a low of ${lowestPoint.balance.toLocaleString()} on ${lowestPoint.date}. Your cash cushion is narrow during this period.`;
+      insight = `Notice: Balance will reach a low of ${sym}${lowestPoint.balance.toLocaleString(loc)} on ${lowestPoint.date}. Your cash cushion is narrow during this period.`;
     } else {
       status = 'safe';
       statusTitle = 'Cash Flow Strong';
       if (netChange >= 0) {
-        insight = `Looking good! Your cash reserves are projected to increase by +${netChange.toLocaleString()} over the next ${days} days with scheduled inflows.`;
+        insight = `Looking good! Your cash reserves are projected to increase by +${sym}${netChange.toLocaleString(loc)} over the next ${days} days with scheduled inflows.`;
       } else {
         insight = `Stable cash flow. Even with scheduled bills and estimated burn, your balance remains well above safety reserves throughout the next ${days} days.`;
       }
@@ -343,37 +391,40 @@ async function handleCashflowForecast(req, res) {
 router.get('/reports/cashflow-forecast', auth, handleCashflowForecast);
 router.get('/cashflow-forecast', auth, handleCashflowForecast);
 
-
 // ── AI Financial Audit & Monthly Statement ───────────────────
 router.get('/reports/audit', auth, aiLimiter, async (req, res) => {
   const user = req.user;
   try {
-    const { month, year } = req.query;
-    const m = month && year ? `${year}-${String(month).padStart(2, '0')}` : new Date().toISOString().slice(0, 7);
+    const tz = user.timezone || 'Asia/Kolkata';
+    const parsed = parseMonthYearQuery(req.query, tz);
+    if (parsed.error) return res.status(400).json({ error: parsed.error });
+    const m = parsed.ym;
+    const { start: mStart, end: mEnd } = getMonthDateRange(m);
+
     const mDate = new Date(`${m}-01T00:00:00Z`);
-    const mName = mDate.toLocaleString('default', { month: 'long', year: 'numeric' });
+    const mName = mDate.toLocaleString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 
-    // Previous month string
-    const prevDate = new Date(mDate);
-    prevDate.setMonth(prevDate.getMonth() - 1);
-    const prevM = prevDate.toISOString().slice(0, 7);
+    const prevDate = new Date(Date.UTC(parsed.year, parsed.month - 2, 1));
+    const prevM = `${prevDate.getUTCFullYear()}-${String(prevDate.getUTCMonth() + 1).padStart(2, '0')}`;
+    const { start: prevStart, end: prevEnd } = getMonthDateRange(prevM);
 
-    // Build last-6-months strings for spend trend
     const trendMonths = [];
     for (let i = 5; i >= 0; i--) {
-      const d = new Date(mDate);
-      d.setMonth(d.getMonth() - i);
-      trendMonths.push(d.toISOString().slice(0, 7));
+      const d = new Date(Date.UTC(parsed.year, parsed.month - 1 - i, 1));
+      trendMonths.push(`${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`);
     }
 
-    // Queries
+    const userCurr = normalizeCurrency(user.currency || 'INR');
+    const sym = userCurr.symbol;
+    const loc = userCurr.locale || 'en-US';
+
     const [incRow, expRow, prevExpRow, cats, topTxns, totalCountRow, trendRows] = await Promise.all([
-      db.get(`SELECT COALESCE(SUM(amount),0) as t FROM transactions WHERE user_id=$1 AND type='income' AND TO_CHAR(date,'YYYY-MM')=$2`, [user.id, m]),
-      db.get(`SELECT COALESCE(SUM(amount),0) as t FROM transactions WHERE user_id=$1 AND type='expense' AND TO_CHAR(date,'YYYY-MM')=$2`, [user.id, m]),
-      db.get(`SELECT COALESCE(SUM(amount),0) as t FROM transactions WHERE user_id=$1 AND type='expense' AND TO_CHAR(date,'YYYY-MM')=$2`, [user.id, prevM]),
-      db.all(`SELECT category, SUM(amount) as total, COUNT(*) as count FROM transactions WHERE user_id=$1 AND type='expense' AND TO_CHAR(date,'YYYY-MM')=$2 GROUP BY category ORDER BY total DESC`, [user.id, m]),
-      db.all(`SELECT description, amount, category, date FROM transactions WHERE user_id=$1 AND type='expense' AND TO_CHAR(date,'YYYY-MM')=$2 ORDER BY amount DESC LIMIT 5`, [user.id, m]),
-      db.get(`SELECT COUNT(*) as c FROM transactions WHERE user_id=$1 AND TO_CHAR(date,'YYYY-MM')=$2`, [user.id, m]),
+      db.get(`SELECT COALESCE(SUM(amount),0) as t FROM transactions WHERE user_id=$1 AND type='income' AND date >= $2 AND date <= $3`, [user.id, mStart, mEnd]),
+      db.get(`SELECT COALESCE(SUM(amount),0) as t FROM transactions WHERE user_id=$1 AND type='expense' AND date >= $2 AND date <= $3`, [user.id, mStart, mEnd]),
+      db.get(`SELECT COALESCE(SUM(amount),0) as t FROM transactions WHERE user_id=$1 AND type='expense' AND date >= $2 AND date <= $3`, [user.id, prevStart, prevEnd]),
+      db.all(`SELECT category, SUM(amount) as total, COUNT(*) as count FROM transactions WHERE user_id=$1 AND type='expense' AND date >= $2 AND date <= $3 GROUP BY category ORDER BY total DESC`, [user.id, mStart, mEnd]),
+      db.all(`SELECT description, amount, category, date FROM transactions WHERE user_id=$1 AND type='expense' AND date >= $2 AND date <= $3 ORDER BY amount DESC LIMIT 5`, [user.id, mStart, mEnd]),
+      db.get(`SELECT COUNT(*) as c FROM transactions WHERE user_id=$1 AND date >= $2 AND date <= $3`, [user.id, mStart, mEnd]),
       db.all(
         `SELECT TO_CHAR(date,'YYYY-MM') as mo,
                 COALESCE(SUM(CASE WHEN type='expense' THEN amount ELSE 0 END),0) as expense,
@@ -391,11 +442,10 @@ router.get('/reports/audit', auth, aiLimiter, async (req, res) => {
     const savingsRate = income > 0 ? Math.round(((income - expense) / income) * 100) : 0;
     const momChange = prevExpense > 0 ? Math.round(((expense - prevExpense) / prevExpense) * 100) : 0;
 
-    // AI CFO prompt (cached per user + month + financial snapshot)
-    const cacheKey = `${user.id}:${m}:${income}:${expense}:${prevExpense}:${totalCountRow?.c || 0}`;
+    const cacheKey = `${user.id}:${userCurr.code}:${m}:${income}:${expense}:${prevExpense}:${totalCountRow?.c || 0}`;
     let aiAnalysis = auditCache.get(cacheKey, m) || '';
-    const catSummary = cats.map(c => `${c.category}: Rs.${Math.round(c.total)} (${expense > 0 ? Math.round((c.total / expense) * 100) : 0}%)`).join(', ') || 'No expenses';
-    const merchantSummary = topTxns.map(t => `${t.description} (Rs.${Math.round(t.amount)})`).join(', ') || 'None';
+    const catSummary = cats.map(c => `${c.category}: ${sym}${Math.round(c.total)} (${expense > 0 ? Math.round((c.total / expense) * 100) : 0}%)`).join(', ') || 'No expenses';
+    const merchantSummary = topTxns.map(t => `${t.description} (${sym}${Math.round(t.amount)})`).join(', ') || 'None';
 
     if (!aiAnalysis && groq && hasAiConsent(user)) {
       try {
@@ -407,12 +457,12 @@ router.get('/reports/audit', auth, aiLimiter, async (req, res) => {
             },
             {
               role: 'user',
-              content: `Analyze this monthly financial statement for ${mName}:
+              content: `Analyze this monthly financial statement for ${mName} (Currency: ${userCurr.code} ${sym}):
 <financial_data>
-- Total Inflows: Rs.${income}
-- Total Outflows: Rs.${expense}
-- Net Savings: Rs.${netSavings} (Savings Rate: ${savingsRate}%)
-- Previous Month Outflow: Rs.${prevExpense} (MoM Change: ${momChange >= 0 ? '+' : ''}${momChange}%)
+- Total Inflows: ${sym}${income}
+- Total Outflows: ${sym}${expense}
+- Net Savings: ${sym}${netSavings} (Savings Rate: ${savingsRate}%)
+- Previous Month Outflow: ${sym}${prevExpense} (MoM Change: ${momChange >= 0 ? '+' : ''}${momChange}%)
 - Category Spending: ${catSummary}
 - Top 5 Outflow Transactions: ${merchantSummary}
 </financial_data>
@@ -438,12 +488,11 @@ Format your response in three crisp sections:
       }
     }
 
-    // Rule-based fallback if AI is unavailable or returned empty
     if (!aiAnalysis) {
       const topCat = cats[0]?.category || 'General';
       const topPct = expense > 0 && cats[0] ? Math.round((cats[0].total / expense) * 100) : 0;
       aiAnalysis = `### Financial Health & Verdict
-For ${mName}, your cash flow yielded a net savings of Rs.${netSavings.toLocaleString('en-IN')} with a savings rate of ${savingsRate}%. ${savingsRate >= 20 ? 'Your savings rate exceeds the benchmark 20% target, demonstrating strong financial discipline.' : 'Your savings rate is below the recommended 20% target; focus on widening the gap between income and expenses.'}
+For ${mName}, your cash flow yielded a net savings of ${sym}${netSavings.toLocaleString(loc)} with a savings rate of ${savingsRate}%. ${savingsRate >= 20 ? 'Your savings rate exceeds the benchmark 20% target, demonstrating strong financial discipline.' : 'Your savings rate is below the recommended 20% target; focus on widening the gap between income and expenses.'}
 
 ### Spending Leakages & Patterns
 • **Category Concentration**: ${topCat} was your largest cost center, consuming ${topPct}% of your total expenditure.
@@ -454,30 +503,31 @@ For ${mName}, your cash flow yielded a net savings of Rs.${netSavings.toLocaleSt
 • **Automate Goal Reserves**: Transfer at least 15% of total income into liquid emergency savings immediately on payday.`;
     }
 
-    // Build trend array filling missing months with 0
     const trendMap = {};
     (trendRows || []).forEach(r => { trendMap[r.mo] = { expense: parseFloat(r.expense), income: parseFloat(r.income) }; });
     const spendTrend = trendMonths.map(mo => {
       const d = new Date(`${mo}-01T00:00:00Z`);
       return {
-        label: d.toLocaleString('default', { month: 'short' }),
+        label: d.toLocaleString('en-US', { month: 'short', timeZone: 'UTC' }),
         mo,
         expense: trendMap[mo]?.expense || 0,
         income: trendMap[mo]?.income || 0
       };
     });
 
-    // Financial health score (0–100)
+    // Financial health score (0–100): balanced weights summing to 100 so
+    // strong months cleanly achieve "Good" (65+) and "Excellent" (80+).
+    const txnCount = parseInt(totalCountRow?.c || 0, 10);
     let healthScore = 50;
     if (income > 0) {
-      let s = 0;
-      s += Math.min(savingsRate, 30) * (100 / 30) * 0.35;        // savings rate weight 35%
-      s += (momChange < 0 ? 15 : momChange === 0 ? 10 : Math.max(0, 10 - momChange / 2)) * 0.20; // MoM trend 20%
-      const catConcentration = cats.length > 0 && expense > 0 ? (cats[0].total / expense) : 0;
-      s += (1 - catConcentration) * 100 * 0.15;                  // diversification 15%
-      s += Math.min(parseInt(totalCountRow?.c || 0), 30) / 30 * 100 * 0.10; // activity 10%
-      s += Math.min(savingsRate >= 20 ? 20 : savingsRate, 20) * 1 * 0.20;   // savings rate binary 20%
-      healthScore = Math.round(Math.min(100, Math.max(0, s)));
+      const savingsPts = (Math.min(Math.max(savingsRate, 0), 30) / 30) * 45; // up to 45 pts at >=30% savings
+      const momPts = prevExpense === 0
+        ? 16
+        : (momChange <= -5 ? 20 : momChange <= 0 ? 18 : momChange <= 15 ? 12 : Math.max(0, 12 - (momChange - 15) / 3)); // up to 20 pts
+      const catConcentration = cats.length > 0 && expense > 0 ? (parseFloat(cats[0].total) / expense) : 0;
+      const divPts = expense > 0 ? Math.max(0, (1 - catConcentration) * 20) : 20; // up to 20 pts
+      const activityPts = (Math.min(txnCount, 15) / 15) * 15; // up to 15 pts
+      healthScore = Math.round(Math.min(100, Math.max(0, savingsPts + momPts + divPts + activityPts)));
     }
     const healthLabel = healthScore >= 80 ? 'Excellent' : healthScore >= 65 ? 'Good' : healthScore >= 45 ? 'Fair' : 'Needs Work';
     const healthColor = healthScore >= 80 ? '#10B981' : healthScore >= 65 ? '#6366F1' : healthScore >= 45 ? '#F59E0B' : '#EF4444';
@@ -490,7 +540,7 @@ For ${mName}, your cash flow yielded a net savings of Rs.${netSavings.toLocaleSt
         expense,
         netSavings,
         savingsRate,
-        txnCount: parseInt(totalCountRow?.c || 0),
+        txnCount,
         prevExpense,
         momChange
       },
@@ -502,13 +552,13 @@ For ${mName}, your cash flow yielded a net savings of Rs.${netSavings.toLocaleSt
         category: c.category,
         total: parseFloat(c.total),
         percent: expense > 0 ? Math.round((c.total / expense) * 100) : 0,
-        count: parseInt(c.count)
+        count: parseInt(c.count, 10)
       })),
       topMerchants: topTxns.map(t => ({
         description: t.description,
         amount: parseFloat(t.amount),
         category: t.category,
-        date: t.date
+        date: toDateString(t.date)
       })),
       aiAnalysis
     });
@@ -520,31 +570,53 @@ For ${mName}, your cash flow yielded a net savings of Rs.${netSavings.toLocaleSt
 router.get('/export/monthly-csv', auth, async (req, res) => {
   const user = req.user;
   try {
-    const { month, year } = req.query;
-    const m = month && year ? `${year}-${String(month).padStart(2, '0')}` : new Date().toISOString().slice(0, 7);
-    const rows = await db.all(`SELECT * FROM transactions WHERE user_id=$1 AND TO_CHAR(date,'YYYY-MM')=$2 ORDER BY date DESC`, [user.id, m]);
-    const csv = 'Date,Description,Category,Type,Amount\n' +
-      rows.map(r => [r.date ? new Date(r.date).toISOString().slice(0, 10) : '', csvField(r.description), csvField(r.category), csvField(r.type), r.amount].join(',')).join('\n');
-    res.setHeader('Content-Type', 'text/csv');
+    const parsed = parseMonthYearQuery(req.query, user.timezone || 'Asia/Kolkata');
+    if (parsed.error) return res.status(400).json({ error: parsed.error });
+    const m = parsed.ym;
+    const { start, end } = getMonthDateRange(m);
+
+    const rows = await db.all(
+      `SELECT * FROM transactions WHERE user_id=$1 AND date >= $2 AND date <= $3 ORDER BY date DESC`,
+      [user.id, start, end]
+    );
+    const lines = ['Date,Description,Category,Type,Amount'];
+    for (const r of rows) {
+      lines.push([
+        csvField(toDateString(r.date)),
+        csvField(r.description),
+        csvField(r.category),
+        csvField(r.type),
+        r.amount
+      ].join(','));
+    }
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="statement-${m}.csv"`);
-    res.send(csv);
+    res.send('\uFEFF' + lines.join('\r\n'));
   } catch (e) { safeError(res, e, 'Monthly CSV export'); }
 });
 
 // ── PDF Report ────────────────────────────────────────────────
-// Same header-only auth as /api/export/csv above — no ?token= fallback.
 router.get('/export/pdf', auth, async (req, res) => {
   const user = req.user;
   try {
-    const { month, year } = req.query;
-    const m = month && year ? `${year}-${String(month).padStart(2, '0')}` : new Date().toISOString().slice(0, 7);
+    const parsed = parseMonthYearQuery(req.query, user.timezone || 'Asia/Kolkata');
+    if (parsed.error) return res.status(400).json({ error: parsed.error });
+    const m = parsed.ym;
+    const { start, end } = getMonthDateRange(m);
 
-    const incRow = await db.get(`SELECT COALESCE(SUM(amount),0) as t FROM transactions WHERE user_id=$1 AND type='income' AND TO_CHAR(date,'YYYY-MM')=$2`, [user.id, m]);
-    const expRow = await db.get(`SELECT COALESCE(SUM(amount),0) as t FROM transactions WHERE user_id=$1 AND type='expense' AND TO_CHAR(date,'YYYY-MM')=$2`, [user.id, m]);
+    const userCurr = normalizeCurrency(user.currency || 'INR');
+    // Helvetica WinAnsi doesn't render Unicode symbols like ₹ or د.إ cleanly; use ASCII-safe prefix
+    const pdfCurrPrefix = userCurr.code === 'INR'
+      ? 'Rs.'
+      : (userCurr.symbol && /^[\x20-\x7E\xA0-\xFF]+$/.test(userCurr.symbol) ? userCurr.symbol : `${userCurr.code} `);
+    const loc = userCurr.locale || 'en-US';
+
+    const incRow = await db.get(`SELECT COALESCE(SUM(amount),0) as t FROM transactions WHERE user_id=$1 AND type='income' AND date >= $2 AND date <= $3`, [user.id, start, end]);
+    const expRow = await db.get(`SELECT COALESCE(SUM(amount),0) as t FROM transactions WHERE user_id=$1 AND type='expense' AND date >= $2 AND date <= $3`, [user.id, start, end]);
     const inc = parseFloat(incRow?.t || 0);
     const exp = parseFloat(expRow?.t || 0);
-    const txns = await db.all(`SELECT * FROM transactions WHERE user_id=$1 AND TO_CHAR(date,'YYYY-MM')=$2 ORDER BY date DESC`, [user.id, m]);
-    const cats = await db.all(`SELECT category, SUM(amount) as total FROM transactions WHERE user_id=$1 AND type='expense' AND TO_CHAR(date,'YYYY-MM')=$2 GROUP BY category ORDER BY total DESC`, [user.id, m]);
+    const txns = await db.all(`SELECT * FROM transactions WHERE user_id=$1 AND date >= $2 AND date <= $3 ORDER BY date DESC`, [user.id, start, end]);
+    const cats = await db.all(`SELECT category, SUM(amount) as total FROM transactions WHERE user_id=$1 AND type='expense' AND date >= $2 AND date <= $3 GROUP BY category ORDER BY total DESC`, [user.id, start, end]);
     const userInfo = await db.get('SELECT name,email FROM users WHERE id=$1', [user.id]);
 
     if (!userInfo) return res.status(404).json({ error: 'User not found' });
@@ -556,15 +628,15 @@ router.get('/export/pdf', auth, async (req, res) => {
     doc.pipe(res);
 
     doc.fontSize(24).font('Helvetica-Bold').fillColor('#111').text('FlowLedger', 50, 50);
-    doc.fontSize(12).font('Helvetica').fillColor('#666').text(`Financial Report - ${m}`, 50, 82);
+    doc.fontSize(12).font('Helvetica').fillColor('#666').text(`Financial Report - ${m} (${userCurr.code})`, 50, 82);
     doc.fontSize(10).text(`Generated for: ${pdfSafeText(userInfo.name, 'User')} (${pdfSafeText(userInfo.email)})`, 50, 98);
     doc.moveTo(50, 120).lineTo(545, 120).stroke('#e5e7eb');
 
     doc.fontSize(14).font('Helvetica-Bold').fillColor('#111').text('Summary', 50, 135);
     doc.fontSize(11).font('Helvetica');
-    doc.fillColor('#10b981').text(`Income:   Rs.${inc.toLocaleString('en-IN')}`, 50, 158);
-    doc.fillColor('#ef4444').text(`Expenses: Rs.${exp.toLocaleString('en-IN')}`, 50, 175);
-    doc.fillColor(inc - exp >= 0 ? '#6366f1' : '#ef4444').text(`Balance:  Rs.${(inc - exp).toLocaleString('en-IN')}`, 50, 192);
+    doc.fillColor('#10b981').text(`Income:   ${pdfCurrPrefix}${inc.toLocaleString(loc)}`, 50, 158);
+    doc.fillColor('#ef4444').text(`Expenses: ${pdfCurrPrefix}${exp.toLocaleString(loc)}`, 50, 175);
+    doc.fillColor(inc - exp >= 0 ? '#6366f1' : '#ef4444').text(`Balance:  ${pdfCurrPrefix}${(inc - exp).toLocaleString(loc)}`, 50, 192);
     doc.fillColor('#f59e0b').text(`Savings Rate: ${inc > 0 ? (((inc - exp) / inc) * 100).toFixed(1) : 0}%`, 50, 209);
 
     if (cats.length) {
@@ -573,7 +645,7 @@ router.get('/export/pdf', auth, async (req, res) => {
       let cy = 270;
       cats.forEach(cat => {
         doc.fontSize(10).font('Helvetica').fillColor('#374151').text(pdfSafeText(cat.category, 'Other'), 50, cy);
-        doc.fillColor('#ef4444').text(`Rs.${Number(cat.total).toLocaleString('en-IN')}`, 400, cy, { align: 'right', width: 145 });
+        doc.fillColor('#ef4444').text(`${pdfCurrPrefix}${Number(cat.total).toLocaleString(loc)}`, 400, cy, { align: 'right', width: 145 });
         cy += 18;
       });
     }
@@ -600,7 +672,6 @@ router.get('/export/pdf', auth, async (req, res) => {
       ty = renderTableHeader(startY + 38);
     }
 
-    // Paginate through all transactions, adding new pages and repeating header when passing margin
     txns.forEach(t => {
       if (ty + 18 > 750) {
         doc.addPage();
@@ -612,7 +683,7 @@ router.get('/export/pdf', auth, async (req, res) => {
       doc.text(pdfSafeText(t.description, 'Expense'), 110, ty, { width: 190, ellipsis: true });
       doc.text(pdfSafeText(t.category, 'Other'), 310, ty, { width: 110, ellipsis: true });
       doc.fillColor(t.type === 'income' ? '#10b981' : '#ef4444')
-        .text(`${t.type === 'income' ? '+' : '-'}Rs.${Number(t.amount).toLocaleString('en-IN')}`, 430, ty, { width: 115, align: 'right' });
+        .text(`${t.type === 'income' ? '+' : '-'}${pdfCurrPrefix}${Number(t.amount).toLocaleString(loc)}`, 430, ty, { width: 115, align: 'right' });
       ty += 16;
     });
 

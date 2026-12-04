@@ -1,12 +1,31 @@
 const express = require('express');
 const { auth } = require('../middleware/auth');
 const { db } = require('../db');
-const { safeError, sanitizeTags, getUserToday, toDateString } = require('../utils');
+const {
+  safeError,
+  sanitizeTags,
+  getUserToday,
+  toDateString,
+  isValidIsoDate,
+  isValidAmount,
+  parsePositiveIntId
+} = require('../utils');
+const { normalizeCurrency, convertCurrency, isSupportedCurrency } = require('../services/currency');
+const { addPeriod } = require('../jobs/recurring');
 const router = express.Router();
 
 // Allowlist of valid frequency values — rejects typos / unexpected strings
-// before they reach the cron job where addPeriod would loop forever on them.
+// before they reach the cron job.
 const VALID_FREQUENCIES = ['daily', 'weekly', 'monthly', 'yearly'];
+
+const KNOWN_SUBS = [
+  'netflix', 'spotify', 'prime', 'amazon prime', 'youtube', 'disney', 'hotstar',
+  'apple', 'icloud', 'google', 'google one', 'gym', 'fitness', 'rent', 'wifi',
+  'broadband', 'airtel', 'jio', 'vi', 'adobe', 'chatgpt', 'openai', 'github',
+  'dropbox', 'audible', 'hulu', 'electricity', 'water', 'gas', 'maintenance',
+  'newspaper', 'times prime', 'swiggy one', 'zomato gold', 'uber pass', 'playstation', 'xbox'
+];
+const KNOWN_SUB_REGEXES = KNOWN_SUBS.map(sub => new RegExp(`\\b${sub.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i'));
 
 // ── Recurring ─────────────────────────────────────────────────
 router.get('/recurring', auth, async (req, res) => {
@@ -16,25 +35,16 @@ router.get('/recurring', auth, async (req, res) => {
 
 router.get('/recurring/detect', auth, async (req, res) => {
   try {
-    // 1. Fetch user's existing recurring rules to avoid suggesting already-tracked subscriptions
     const existing = await db.all('SELECT LOWER(description) as desc_lower FROM recurring WHERE user_id=$1', [req.user.id]);
     const existingSet = new Set(existing.map(e => (e.desc_lower || '').trim()));
 
-    // 2. Fetch recent transactions (up to 300)
+    // Fetch up to 2000 transactions so yearly subscriptions across multiple years can be detected
     const txns = await db.all(
-      'SELECT id, description, amount, type, category, date FROM transactions WHERE user_id=$1 ORDER BY date DESC LIMIT 300',
+      'SELECT id, description, amount, type, category, date FROM transactions WHERE user_id=$1 ORDER BY date DESC LIMIT 2000',
       [req.user.id]
     );
 
-    const KNOWN_SUBS = [
-      'netflix', 'spotify', 'prime', 'amazon prime', 'youtube', 'disney', 'hotstar',
-      'apple', 'icloud', 'google', 'google one', 'gym', 'fitness', 'rent', 'wifi',
-      'broadband', 'airtel', 'jio', 'vi', 'adobe', 'chatgpt', 'openai', 'github',
-      'dropbox', 'audible', 'hulu', 'electricity', 'water', 'gas', 'maintenance',
-      'newspaper', 'times prime', 'swiggy one', 'zomato gold', 'uber pass', 'playstation', 'xbox'
-    ];
-
-    // Group transactions by merchant and amount
+    // Group by normalized merchant/description so variable utility bills (within reasonable tolerance) are detected
     const groups = {};
     for (const t of txns) {
       if (!t.description || !t.amount) continue;
@@ -44,48 +54,48 @@ router.get('/recurring/detect', auth, async (req, res) => {
       const norm = cleanDesc.toLowerCase().replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
       if (!norm) continue;
 
-      const groupKey = `${norm}___${amt.toFixed(2)}`;
+      const groupKey = `${norm}___${t.type || 'expense'}`;
       if (!groups[groupKey]) {
         groups[groupKey] = {
           norm,
-          amount: amt,
           originalDesc: cleanDesc,
           type: t.type || 'expense',
           category: t.category || 'Other',
           entries: []
         };
       }
-      groups[groupKey].entries.push(t);
+      groups[groupKey].entries.push({ ...t, numAmount: amt });
     }
 
     const detected = [];
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = getUserToday(req.user?.timezone);
 
     for (const group of Object.values(groups)) {
-      // Must have at least 3 occurrences (filters out occasional repeated expenses like 2 coffees)
       if (group.entries.length < 3) continue;
 
-      // Skip if already in recurring
       const isAlreadyTracked = [...existingSet].some(ex => group.norm.includes(ex) || ex.includes(group.norm));
       if (isAlreadyTracked) continue;
 
-      // Sort entries chronologically to inspect date intervals
-      const sorted = [...group.entries].sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
-      const dates = [...new Set(sorted.map(e => toDateString(e.date)))].map(d => new Date(d));
-      if (dates.length < 3) continue;
+      // Sort chronologically and check amount consistency (allow up to 35% variance for variable utility bills)
+      const sorted = [...group.entries].sort((a, b) => toDateString(a.date).localeCompare(toDateString(b.date)));
+      const amounts = sorted.map(e => e.numAmount);
+      const minAmt = Math.min(...amounts);
+      const maxAmt = Math.max(...amounts);
+      if (minAmt <= 0 || maxAmt > minAmt * 1.35) continue;
 
-      // Calculate gaps in days between consecutive dates
+      const uniqueDates = [...new Set(sorted.map(e => toDateString(e.date)))].filter(Boolean);
+      if (uniqueDates.length < 3) continue;
+
+      const dateObjs = uniqueDates.map(d => new Date(`${d}T00:00:00Z`));
       const gaps = [];
-      for (let i = 0; i < dates.length - 1; i++) {
-        const diffDays = Math.round((dates[i + 1] - dates[i]) / (1000 * 60 * 60 * 24));
-        gaps.push(diffDays);
+      for (let i = 0; i < dateObjs.length - 1; i++) {
+        gaps.push(Math.round((dateObjs[i + 1] - dateObjs[i]) / (1000 * 60 * 60 * 24)));
       }
 
-      // Check cadence (weekly ~7 ±3 days, monthly ~30 ±3 days, yearly ~365 ±3 days)
       const cadences = [
         { name: 'weekly', target: 7, margin: 3 },
-        { name: 'monthly', target: 30, margin: 3 },
-        { name: 'yearly', target: 365, margin: 3 }
+        { name: 'monthly', target: 30, margin: 4 },
+        { name: 'yearly', target: 365, margin: 5 }
       ];
 
       let detectedFrequency = null;
@@ -95,48 +105,38 @@ router.get('/recurring/detect', auth, async (req, res) => {
           break;
         }
       }
-
       if (!detectedFrequency) continue;
 
-      const isKnownSub = KNOWN_SUBS.some(sub => group.norm.includes(sub));
+      const isKnownSub = KNOWN_SUB_REGEXES.some(re => re.test(group.norm));
       const latestTxn = sorted[sorted.length - 1];
+      const latestDateStr = toDateString(latestTxn.date);
+      const anchorDay = parseInt(latestDateStr.slice(8, 10), 10) || 1;
 
-      // Calculate next renewal date
-      const nextDate = new Date(latestTxn.date);
-      if (detectedFrequency === 'weekly') {
-        nextDate.setDate(nextDate.getDate() + 7);
-      } else if (detectedFrequency === 'yearly') {
-        nextDate.setFullYear(nextDate.getFullYear() + 1);
-      } else {
-        nextDate.setMonth(nextDate.getMonth() + 1);
+      let nextDate = addPeriod(latestDateStr, detectedFrequency, anchorDay);
+      let safety = 0;
+      while (nextDate.toISOString().slice(0, 10) < todayStr && safety < 365) {
+        safety++;
+        nextDate = addPeriod(nextDate, detectedFrequency, anchorDay);
       }
 
-      while (nextDate.toISOString().slice(0, 10) < todayStr) {
-        if (detectedFrequency === 'weekly') {
-          nextDate.setDate(nextDate.getDate() + 7);
-        } else if (detectedFrequency === 'yearly') {
-          nextDate.setFullYear(nextDate.getFullYear() + 1);
-        } else {
-          nextDate.setMonth(nextDate.getMonth() + 1);
-        }
-      }
+      const category = (group.category && group.category !== 'Other')
+        ? group.category
+        : (isKnownSub ? 'Entertainment' : 'Bills');
 
       detected.push({
         description: group.originalDesc,
-        amount: group.amount,
+        amount: Math.round(latestTxn.numAmount * 100) / 100,
         type: group.type,
-        category: group.category || (isKnownSub ? 'Entertainment' : 'Bills'),
+        category,
         frequency: detectedFrequency,
         next_date: nextDate.toISOString().slice(0, 10),
-        last_paid_date: toDateString(latestTxn.date),
+        last_paid_date: latestDateStr,
         occurrences: sorted.length,
         is_known_service: isKnownSub
       });
     }
 
-    // Sort: known services first, then by occurrences
     detected.sort((a, b) => (b.is_known_service ? 1 : 0) - (a.is_known_service ? 1 : 0) || b.occurrences - a.occurrences);
-
     res.json(detected.slice(0, 10));
   } catch (e) {
     safeError(res, e, 'Detect recurring subscriptions');
@@ -146,29 +146,45 @@ router.get('/recurring/detect', auth, async (req, res) => {
 router.post('/recurring', auth, async (req, res) => {
   try {
     const { description, amount, type, category, frequency, next_date, account_id, currency, tags } = req.body;
-    if (!description || !amount || !type || !category || !frequency || !next_date)
+    if (!description || amount === undefined || !type || !category || !frequency || !next_date)
       return res.status(400).json({ error: 'All fields required' });
+    if (typeof description !== 'string' || !description.trim() || description.trim().length > 500) {
+      return res.status(400).json({ error: 'Description must be 1 to 500 characters' });
+    }
+    if (typeof category !== 'string' || !category.trim() || category.trim().length > 60) {
+      return res.status(400).json({ error: 'Category must be 1 to 60 characters' });
+    }
     if (!['income', 'expense'].includes(type)) return res.status(400).json({ error: 'Invalid type' });
     if (!VALID_FREQUENCIES.includes(frequency)) return res.status(400).json({ error: 'Invalid frequency' });
-    const amt = parseFloat(amount);
-    if (!Number.isFinite(amt) || amt <= 0) return res.status(400).json({ error: 'Invalid amount' });
-
-    let accId = account_id ? parseInt(account_id) : null;
-    if (accId) {
-      const acc = await db.get('SELECT id FROM accounts WHERE id=$1 AND user_id=$2', [accId, req.user.id]);
-      if (!acc) accId = null;
+    if (!isValidIsoDate(next_date)) return res.status(400).json({ error: 'Invalid next_date (expected YYYY-MM-DD)' });
+    if (!isValidAmount(amount)) return res.status(400).json({ error: 'Invalid amount' });
+    if (currency !== undefined && currency !== null && currency !== '' && !isSupportedCurrency(currency)) {
+      return res.status(400).json({ error: 'Unsupported currency' });
     }
-    if (!accId) {
+
+    let accId = null;
+    if (account_id !== undefined && account_id !== null && account_id !== '') {
+      const parsedAcc = parsePositiveIntId(account_id);
+      if (!parsedAcc) return res.status(400).json({ error: 'Invalid account_id' });
+      const acc = await db.get('SELECT id FROM accounts WHERE id=$1 AND user_id=$2', [parsedAcc, req.user.id]);
+      if (!acc) return res.status(400).json({ error: 'Invalid account' });
+      accId = acc.id;
+    } else {
       const defAcc = await db.get('SELECT id FROM accounts WHERE user_id=$1 ORDER BY id ASC LIMIT 1', [req.user.id]);
       accId = defAcc?.id || null;
     }
+
     const cleanTags = sanitizeTags(tags || []);
-    const curr = currency || req.user?.currency || '₹';
+    const userBase = normalizeCurrency(req.user?.currency || 'INR').code;
+    const ruleCurr = normalizeCurrency(currency || userBase).code;
+    const origAmt = parseFloat(amount);
+    const conv = convertCurrency(origAmt, ruleCurr, userBase);
 
     const row = await db.get(
-      `INSERT INTO recurring (user_id,description,amount,type,category,frequency,next_date,account_id,currency,tags) 
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
-      [req.user.id, description.trim(), amt, type, category, frequency, next_date, accId, curr, cleanTags]
+      `INSERT INTO recurring
+         (user_id,description,amount,type,category,frequency,next_date,account_id,currency,original_amount,original_currency,exchange_rate,tags)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
+      [req.user.id, description.trim(), conv.converted, type, category.trim(), frequency, next_date, accId, ruleCurr, origAmt, ruleCurr, conv.rate, cleanTags]
     );
     res.status(201).json(row);
   } catch (e) { safeError(res, e, 'Create recurring'); }
@@ -176,29 +192,55 @@ router.post('/recurring', auth, async (req, res) => {
 
 router.put('/recurring/:id', auth, async (req, res) => {
   try {
-    const existing = await db.get('SELECT * FROM recurring WHERE id=$1 AND user_id=$2', [req.params.id, req.user.id]);
+    const id = parsePositiveIntId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'Invalid recurring ID' });
+
+    const existing = await db.get('SELECT * FROM recurring WHERE id=$1 AND user_id=$2', [id, req.user.id]);
     if (!existing) return res.status(404).json({ error: 'Recurring transaction not found' });
 
     const { description, amount, type, category, frequency, next_date, active, account_id, currency, tags } = req.body;
+    if (description !== undefined && (typeof description !== 'string' || !description.trim() || description.trim().length > 500)) {
+      return res.status(400).json({ error: 'Description must be 1 to 500 characters' });
+    }
+    if (category !== undefined && (typeof category !== 'string' || !category.trim() || category.trim().length > 60)) {
+      return res.status(400).json({ error: 'Category must be 1 to 60 characters' });
+    }
     if (frequency !== undefined && !VALID_FREQUENCIES.includes(frequency)) {
       return res.status(400).json({ error: 'Invalid frequency' });
     }
     if (type !== undefined && !['income', 'expense'].includes(type)) {
       return res.status(400).json({ error: 'Invalid type' });
     }
-    const amt = amount !== undefined ? parseFloat(amount) : existing.amount;
-    if (!Number.isFinite(amt) || amt <= 0) return res.status(400).json({ error: 'Invalid amount' });
+    if (next_date !== undefined && !isValidIsoDate(next_date)) {
+      return res.status(400).json({ error: 'Invalid next_date (expected YYYY-MM-DD)' });
+    }
+    if (amount !== undefined && !isValidAmount(amount)) {
+      return res.status(400).json({ error: 'Invalid amount' });
+    }
+    if (currency !== undefined && currency !== null && currency !== '' && !isSupportedCurrency(currency)) {
+      return res.status(400).json({ error: 'Unsupported currency' });
+    }
 
     let accId = existing.account_id;
     if (account_id !== undefined) {
-      accId = account_id ? parseInt(account_id) : null;
-      if (accId) {
-        const acc = await db.get('SELECT id FROM accounts WHERE id=$1 AND user_id=$2', [accId, req.user.id]);
-        if (!acc) accId = null;
+      if (account_id === null || account_id === '') {
+        accId = null;
+      } else {
+        const parsedAcc = parsePositiveIntId(account_id);
+        if (!parsedAcc) return res.status(400).json({ error: 'Invalid account_id' });
+        const acc = await db.get('SELECT id FROM accounts WHERE id=$1 AND user_id=$2', [parsedAcc, req.user.id]);
+        if (!acc) return res.status(400).json({ error: 'Invalid account' });
+        accId = acc.id;
       }
     }
+
     const cleanTags = tags !== undefined ? sanitizeTags(tags) : existing.tags;
-    const curr = currency !== undefined ? currency : (existing.currency || req.user?.currency || '₹');
+    const userBase = normalizeCurrency(req.user?.currency || 'INR').code;
+    const curr = normalizeCurrency(currency !== undefined ? currency : (existing.original_currency || existing.currency || userBase)).code;
+    const origAmt = amount !== undefined
+      ? parseFloat(amount)
+      : parseFloat(existing.original_amount ?? existing.amount);
+    const conv = convertCurrency(origAmt, curr, userBase);
 
     const row = await db.get(
       `UPDATE recurring SET 
@@ -211,20 +253,26 @@ router.put('/recurring/:id', auth, async (req, res) => {
          active = COALESCE($7, active),
          account_id = $8,
          currency = $9,
-         tags = $10
-       WHERE id=$11 AND user_id=$12 RETURNING *`,
+         original_amount = $10,
+         original_currency = $11,
+         exchange_rate = $12,
+         tags = $13
+       WHERE id=$14 AND user_id=$15 RETURNING *`,
       [
         description !== undefined ? description.trim() : null,
-        amt,
+        conv.converted,
         type || null,
-        category || null,
+        category ? category.trim() : null,
         frequency || null,
         next_date || null,
         active !== undefined ? (active ? 1 : 0) : null,
         accId,
         curr,
+        origAmt,
+        curr,
+        conv.rate,
         cleanTags,
-        req.params.id,
+        id,
         req.user.id
       ]
     );
@@ -234,7 +282,9 @@ router.put('/recurring/:id', auth, async (req, res) => {
 
 router.delete('/recurring/:id', auth, async (req, res) => {
   try {
-    const result = await db.run('DELETE FROM recurring WHERE id=$1 AND user_id=$2', [req.params.id, req.user.id]);
+    const id = parsePositiveIntId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'Invalid recurring ID' });
+    const result = await db.run('DELETE FROM recurring WHERE id=$1 AND user_id=$2', [id, req.user.id]);
     if (result.rowCount === 0) return res.status(404).json({ error: 'Recurring transaction not found' });
     res.json({ success: true });
   } catch (e) { safeError(res, e, 'Delete recurring'); }
