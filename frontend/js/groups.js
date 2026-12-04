@@ -348,7 +348,7 @@ const Groups = {
     } catch (e) {
       UI.toast('' + e.message, 'error');
     } finally {
-      if (btn) { btn.disabled = false; btn.innerHTML = '${Icons.check(14)} Mark as Settled'; }
+      if (btn) { btn.disabled = false; btn.innerHTML = `${Icons.check(14)} Mark as Settled`; }
     }
   },
 

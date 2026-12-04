@@ -1,12 +1,21 @@
 const Auth = {
   init() {
-    // Older versions kept the JWT in localStorage; remove any leftover copy.
-    localStorage.removeItem('fl_token');
+    // Web builds keep the JWT in an httpOnly cookie; native Capacitor uses Preferences.
+    // Remove leftover web localStorage copies only outside native mode.
+    if (typeof API === 'undefined' || !API.isNative()) {
+      localStorage.removeItem('fl_token');
+    }
 
-    // Check for ?reset=<token> in URL to show reset screen
+    // Check for ?reset=<token> in URL to show reset screen, then strip from URL bar
     const urlParams = new URLSearchParams(window.location.search);
     const resetToken = urlParams.get('reset');
     if (resetToken) {
+      if (window.history?.replaceState) {
+        urlParams.delete('reset');
+        const cleanQs = urlParams.toString();
+        const cleanUrl = window.location.pathname + (cleanQs ? '?' + cleanQs : '') + window.location.hash;
+        window.history.replaceState({}, document.title, cleanUrl);
+      }
       document.getElementById('authOverlay')?.classList.add('show');
       this.showTab('reset');
       const tokenInput = document.getElementById('resetToken');
@@ -415,11 +424,11 @@ const Auth = {
     const nameEl = document.getElementById('profileName');
     const currEl = document.getElementById('profileCurrency');
     const consentEl = document.getElementById('profileAiConsent');
-    if (!nameEl || !currEl) { alert('Something went wrong loading the form'); return; }
+    if (!nameEl || !currEl) { UI.toast('Something went wrong loading the form', 'error'); return; }
     const name       = nameEl.value.trim();
     const currency   = currEl.value;
     const ai_consent = consentEl ? consentEl.checked : false;
-    if (!name) { alert('Name cannot be empty'); return; }
+    if (!name) { UI.toast('Name cannot be empty', 'error'); return; }
     try {
       await API.put('/auth/profile', { name, currency, ai_consent });
       const user = JSON.parse(localStorage.getItem('fl_user') || '{}');
@@ -428,7 +437,7 @@ const Auth = {
       this.onLoggedIn(user);
       document.getElementById('profileModal')?.classList.remove('open');
       UI.toast('Profile updated', 'success');
-    } catch(e) { alert(e.message.replace(/^\d+:\s*/,'')); }
+    } catch(e) { UI.toast(e.message.replace(/^\d+:\s*/,''), 'error'); }
   },
 
   async changePassword() {
@@ -440,19 +449,21 @@ const Auth = {
     const curEl = document.getElementById('currentPwd');
     const newEl = document.getElementById('newPwd');
     const confEl = document.getElementById('confirmPwd');
-    if (!curEl || !newEl || !confEl) { alert('Something went wrong loading the form'); return; }
+    if (!curEl || !newEl || !confEl) { UI.toast('Something went wrong loading the form', 'error'); return; }
     const current = curEl.value;
     const newPwd  = newEl.value;
     const confirm = confEl.value;
-    if (!current || !newPwd) { alert('Please fill in all fields'); return; }
-    if (newPwd !== confirm)  { alert('Passwords do not match'); return; }
-    if (newPwd.length < 6)   { alert('Password must be at least 6 characters'); return; }
+    if (!current || !newPwd) { UI.toast('Please fill in all fields', 'error'); return; }
+    if (newPwd !== confirm)  { UI.toast('Passwords do not match', 'error'); return; }
+    if (newPwd.length < 8)   { UI.toast('Password must be at least 8 characters', 'error'); return; }
+    if (!/[a-zA-Z]/.test(newPwd) || !/\d/.test(newPwd)) { UI.toast('Password must contain at least one letter and one number', 'error'); return; }
+    if (new TextEncoder().encode(newPwd).length > 72) { UI.toast('Password must be 72 bytes or fewer', 'error'); return; }
     try {
       await API.put('/auth/password', { currentPassword:current, newPassword:newPwd });
       ['currentPwd','newPwd','confirmPwd'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
       document.getElementById('profileModal')?.classList.remove('open');
       UI.toast('Password changed', 'success');
-    } catch(e) { alert(e.message.replace(/^\d+:\s*/,'')); }
+    } catch(e) { UI.toast(e.message.replace(/^\d+:\s*/,''), 'error'); }
   },
 
   openDeleteAccountModal() {

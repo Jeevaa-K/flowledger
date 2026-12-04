@@ -104,7 +104,7 @@ export const BudgetsModule = {
           </div>
           <div class="ab-input-cell">
             <div class="ab-input-wrap">
-              <span class="ab-curr-sym">₹</span>
+              <span class="ab-curr-sym">${typeof currentCurrency === 'function' ? currentCurrency() : '₹'}</span>
               <input type="number" class="ab-input-field" id="abInput_${idx}" data-idx="${idx}" value="${s.suggestedLimit}" min="50" step="50" />
             </div>
             <div class="ab-prev-limit">${s.currentLimit ? `Current: ${fmt(s.currentLimit)}` : 'No current limit'}</div>

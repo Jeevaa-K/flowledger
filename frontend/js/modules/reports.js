@@ -76,16 +76,8 @@ export const ReportsModule = {
 
     const downloadCsv = async () => {
       try {
-        const res = await fetch(`/api/export/monthly-csv?month=${this._auditMonth}&year=${this._auditYear}`, { credentials: 'same-origin' });
-        if (!res.ok) throw new Error('Failed to download CSV');
-        const blob = await res.blob();
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `statement-${this._auditYear}-${String(this._auditMonth).padStart(2, '0')}.csv`;
-        document.body.appendChild(a); a.click();
-        document.body.removeChild(a);
-        URL.revokeObjectURL(url);
+        const filename = `statement-${this._auditYear}-${String(this._auditMonth).padStart(2, '0')}.csv`;
+        await API.download(`/export/monthly-csv?month=${this._auditMonth}&year=${this._auditYear}`, filename);
         UI.toast('CSV downloaded!', 'success');
       } catch (e) { UI.toast('CSV error: ' + e.message, 'error'); }
     };
@@ -98,21 +90,7 @@ export const ReportsModule = {
       const y     = this._auditYear;
       if (btn) { btn.textContent = 'Generating...'; btn.disabled = true; }
       try {
-        const res = await fetch(`/api/export/pdf?month=${m}&year=${y}`, { credentials: 'same-origin' });
-        if (!res.ok) {
-          let msg = 'Failed';
-          try { const j = await res.json(); msg = j.error || j.details || msg; } catch { }
-          throw new Error(msg);
-        }
-        const blob = await res.blob();
-        if (blob.size === 0) throw new Error('Empty PDF received');
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `flowledger-${y}-${String(m).padStart(2, '0')}.pdf`;
-        document.body.appendChild(a); a.click();
-        document.body.removeChild(a);
-        URL.revokeObjectURL(url);
+        await API.download(`/export/pdf?month=${m}&year=${y}`, `flowledger-${y}-${String(m).padStart(2, '0')}.pdf`);
         UI.toast('PDF downloaded!', 'success');
       } catch (e) {
         console.error('PDF error:', e);

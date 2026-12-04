@@ -65,10 +65,17 @@ function getLocalDateString(d = new Date()) {
   return `${year}-${month}-${day}`;
 }
 
+const safeHexColor = (c, fallback = '#6366f1') => {
+  const s = String(c || '').trim();
+  return /^#[0-9a-fA-F]{3,8}$/.test(s) ? s : fallback;
+};
+
 const fmt = (n, customCurrency = null) => {
+  const num = Number(n) || 0;
   const symbol = customCurrency ? getCurrencySymbol(customCurrency) : currentCurrency();
   const locale = CURRENCY_LOCALE[symbol] || CURRENCY_LOCALE[customCurrency] || 'en-IN';
-  return symbol + Math.abs(n).toLocaleString(locale, {minimumFractionDigits:0, maximumFractionDigits:2});
+  const sign = num < 0 ? '-' : '';
+  return sign + symbol + Math.abs(num).toLocaleString(locale, {minimumFractionDigits:0, maximumFractionDigits:2});
 };
 
 const UI = {
@@ -120,7 +127,7 @@ const UI = {
           ${cats.map(c => `<option value="${escapeHtml(c)}" ${c === r.category ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('')}
         </select>
         <div class="input-prefix" style="max-width:140px">
-          <span>₹</span>
+          <span>${currentCurrency()}</span>
           <input type="number" class="split-amt-input" data-index="${i}" placeholder="0.00" min="0" step="0.01" value="${r.amount !== '' && r.amount !== undefined ? r.amount : ''}" />
         </div>
         <input type="text" class="split-note-input" data-index="${i}" placeholder="Detail/Note (optional)" value="${escapeHtml(r.note || '')}" style="flex:1" />
@@ -182,22 +189,23 @@ const UI = {
     const remSpan = document.getElementById('splitRemainingText');
     const pill = document.getElementById('splitBalancePill');
 
-    if (allocSpan) allocSpan.textContent = typeof fmt === 'function' ? fmt(allocated) : `₹${allocated.toFixed(0)}`;
-    if (totalSpan) totalSpan.textContent = typeof fmt === 'function' ? fmt(total) : `₹${total.toFixed(0)}`;
+    const sym = currentCurrency();
+    if (allocSpan) allocSpan.textContent = typeof fmt === 'function' ? fmt(allocated) : `${sym}${allocated.toFixed(0)}`;
+    if (totalSpan) totalSpan.textContent = typeof fmt === 'function' ? fmt(total) : `${sym}${total.toFixed(0)}`;
 
     if (remSpan && pill) {
       if (Math.abs(remaining) < 0.01 && total > 0) {
-        remSpan.textContent = 'Balanced (₹0.00 left)';
+        remSpan.textContent = `Balanced (${sym}0.00 left)`;
         pill.style.background = 'var(--income-tint)';
         pill.style.borderColor = 'var(--income-border)';
         pill.style.color = 'var(--income)';
       } else if (remaining > 0) {
-        remSpan.textContent = `₹${remaining.toFixed(2)} left to allocate`;
+        remSpan.textContent = `${sym}${remaining.toFixed(2)} left to allocate`;
         pill.style.background = 'var(--warning-tint)';
         pill.style.borderColor = 'var(--warning-border)';
         pill.style.color = 'var(--warning-dark)';
       } else {
-        remSpan.textContent = `₹${Math.abs(remaining).toFixed(2)} over allocated`;
+        remSpan.textContent = `${sym}${Math.abs(remaining).toFixed(2)} over allocated`;
         pill.style.background = 'var(--expense-tint)';
         pill.style.borderColor = 'var(--expense-border)';
         pill.style.color = 'var(--expense)';
@@ -323,7 +331,7 @@ const UI = {
 
     if (title) title.textContent = `Add Savings to "${goal.name}"`;
     if (sub) sub.textContent = 'Deposit money into your target savings fund';
-    if (amtLbl) amtLbl.textContent = 'Amount to Add (₹)';
+    if (amtLbl) amtLbl.textContent = `Amount to Add (${currentCurrency()})`;
     if (accLbl) accLbl.textContent = 'Deduct From Account';
     if (submitBtn) submitBtn.textContent = 'Deposit Savings';
     if (logTxnLbl) logTxnLbl.textContent = 'Record as a "Savings / Investment" expense transaction';
@@ -399,7 +407,7 @@ const UI = {
       if (depBtn) depBtn.className = 'type-btn active-income';
       if (wthBtn) wthBtn.className = 'type-btn';
       if (title) title.textContent = `Add Savings to "${goalName}"`;
-      if (amtLbl) amtLbl.textContent = 'Amount to Add (₹)';
+      if (amtLbl) amtLbl.textContent = `Amount to Add (${currentCurrency()})`;
       if (accLbl) accLbl.textContent = 'Deduct From Account';
       if (submitBtn) submitBtn.textContent = 'Deposit Savings';
       if (logTxnLbl) logTxnLbl.textContent = 'Record as a "Savings / Investment" expense transaction';
@@ -408,7 +416,7 @@ const UI = {
       if (wthBtn) wthBtn.className = 'type-btn active-expense';
       if (depBtn) depBtn.className = 'type-btn';
       if (title) title.textContent = `Withdraw from "${goalName}"`;
-      if (amtLbl) amtLbl.textContent = 'Amount to Withdraw (₹)';
+      if (amtLbl) amtLbl.textContent = `Amount to Withdraw (${currentCurrency()})`;
       if (accLbl) accLbl.textContent = 'Deposit Back Into Account';
       if (submitBtn) submitBtn.textContent = 'Withdraw Funds';
       if (logTxnLbl) logTxnLbl.textContent = 'Record as an income / funds returned transaction';
@@ -535,7 +543,7 @@ const UI = {
       <div class="budget-card account-card" style="${a.archived?'opacity:0.55':''}">
         <div class="budget-header">
           <div class="budget-cat-wrap">
-            <div class="budget-cat-dot" style="background:${a.color||'#6366f1'}"></div>
+            <div class="budget-cat-dot" style="background:${safeHexColor(a.color)}"></div>
             <div class="budget-cat">${typeIcon[a.type]||typeIcon.other} ${escapeHtml(a.name)} ${currBadge}</div>
           </div>
           <div style="display:flex;gap:4px">
@@ -570,7 +578,7 @@ const UI = {
       const isDiff = a.currency && normalizeCurrCode(a.currency) !== baseCurrCode;
       const subVal = isDiff && a.base_balance !== undefined ? `<div class="acc-card-converted acc-card-bal" style="font-size:11px;opacity:0.8">≈ ${fmt(a.base_balance)}</div>` : '';
       return `
-      <div style="flex:1;min-width:150px;padding:14px 18px;border-radius:10px;background:var(--surface-sunken);border-left:3px solid ${a.color||'var(--brand)'}">
+      <div style="flex:1;min-width:150px;padding:14px 18px;border-radius:10px;background:var(--surface-sunken);border-left:3px solid ${safeHexColor(a.color, 'var(--brand)')}">
         <div style="font-size:12px;color:var(--text-tertiary);margin-bottom:6px;display:flex;justify-content:space-between;align-items:center;gap:8px">
           <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(a.name)}</span>
           ${a.currency ? `<span style="font-size:10px;font-weight:700;flex-shrink:0">${a.currency}</span>` : ''}
@@ -697,7 +705,7 @@ const UI = {
           <span>Spent: <span>${fmt(spent)}</span></span>
           <span>Limit: <span>${fmt(limit)}</span></span>
         </div>
-        <div class="budget-bar-bg"><div class="budget-bar-fill" style="width:${percent}%;background:${barBg}"></div></div>
+        <div class="budget-bar-bg"><div class="budget-bar-fill" style="width:${Math.min(Math.max(percent, 0), 100)}%;background:${barBg}"></div></div>
         <div class="budget-footer">
           <div class="budget-percent" style="color:${color}">${percent}%</div>
           <div class="budget-remaining" style="color:${remaining>=0?'var(--income)':'var(--expense)'}">${remaining>=0?fmt(remaining)+' left':fmt(Math.abs(remaining))+' over'}</div>

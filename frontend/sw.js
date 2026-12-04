@@ -1,5 +1,5 @@
 // FlowLedger Progressive Web App Service Worker
-const VERSION = '2.1.5';
+const VERSION = '2.1.6';
 const CACHE_NAME = `flowledger-v${VERSION}`;
 
 const PRECACHE_ASSETS = [
@@ -15,7 +15,6 @@ const PRECACHE_ASSETS = [
   '/js/ui.js',
   '/js/groups.js',
   '/js/recurring.js',
-  '/js/app.js',
   '/js/main.js',
   '/js/modules/ai.js',
   '/js/modules/budgets.js',
@@ -85,14 +84,33 @@ self.addEventListener('fetch', event => {
 
   // HTML page navigations: Network-first with cached index.html fallback
   if (req.mode === 'navigate') {
+    const hasReset = url.searchParams.has('reset');
     event.respondWith(
       fetch(req)
         .then(res => {
-          const resClone = res.clone();
-          caches.open(CACHE_NAME).then(cache => cache.put(req, resClone));
+          if (!hasReset && res && res.ok) {
+            const resClone = res.clone();
+            caches.open(CACHE_NAME).then(cache => cache.put(req, resClone));
+          }
           return res;
         })
-        .catch(() => caches.match('/index.html') || caches.match('/'))
+        .catch(() => caches.match('/index.html').then(r => r || caches.match('/')))
+    );
+    return;
+  }
+
+  // First-party JS/CSS: Network-first so code updates apply immediately while keeping offline fallback
+  if ((url.pathname.startsWith('/js/') || url.pathname.startsWith('/css/')) && !url.pathname.endsWith('.min.js')) {
+    event.respondWith(
+      fetch(req)
+        .then(networkRes => {
+          if (networkRes && networkRes.status === 200 && networkRes.type === 'basic') {
+            const clone = networkRes.clone();
+            caches.open(CACHE_NAME).then(cache => cache.put(req, clone));
+          }
+          return networkRes;
+        })
+        .catch(() => caches.match(req))
     );
     return;
   }

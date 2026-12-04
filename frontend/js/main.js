@@ -70,6 +70,19 @@ export const App = {
     if (typeof Recurring !== 'undefined' && Recurring.load) {
       Recurring.load();
     }
+    this.handleHashAction();
+    window.addEventListener('hashchange', () => this.handleHashAction());
+  },
+
+  handleHashAction() {
+    const hash = window.location.hash;
+    if (hash === '#add-transaction') {
+      UI.openAddModal();
+      history.replaceState(null, '', window.location.pathname + window.location.search);
+    } else if (hash === '#page-ai') {
+      this.navigate('ai');
+      history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
   },
 
   setGreeting() {
@@ -149,32 +162,32 @@ export const App = {
     const wrap = input?.closest('.topbar-search');
     if (!input) return;
     let resultsEl = null;
-    input.addEventListener('input', async () => {
-      const q = input.value.trim().toLowerCase();
+    let debounceTimer = null;
+    input.addEventListener('input', () => {
+      const q = input.value.trim();
       if (resultsEl) { resultsEl.remove(); resultsEl = null; }
+      clearTimeout(debounceTimer);
       if (q.length < 2) return;
-      try {
-        const txns = await API.get('/transactions?limit=500');
-        const matches = txns.filter(t =>
-          t.description.toLowerCase().includes(q) ||
-          t.category.toLowerCase().includes(q) ||
-          String(t.amount).includes(q) ||
-          fmt(t.amount).toLowerCase().includes(q)
-        ).slice(0, 6);
-        if (!matches.length) return;
-        resultsEl = document.createElement('div');
-        resultsEl.className = 'search-results';
-        resultsEl.innerHTML = matches.map(t => `
-          <div class="search-item" data-action="goto-transactions">
-            <div style="width:8px;height:8px;border-radius:50%;background:${Charts.getCatColor(t.category)};flex-shrink:0"></div>
-            <div style="flex:1;min-width:0">
-              <div style="font-size:13px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(t.description)}</div>
-              <div style="font-size:11px;color:#A79C8C">${escapeHtml(t.category)} · ${escapeHtml(t.date)}</div>
-            </div>
-            <div style="font-size:13px;font-family:'JetBrains Mono',monospace;color:${t.type === 'income' ? '#3E6154' : '#A6402F'}">${t.type === 'income' ? '+' : '-'}${fmt(t.amount)}</div>
-          </div>`).join('');
-        wrap.appendChild(resultsEl);
-      } catch { }
+      debounceTimer = setTimeout(async () => {
+        try {
+          const data = await API.get(`/transactions?search=${encodeURIComponent(q)}&limit=6`);
+          const matches = Array.isArray(data) ? data : (data.transactions || []);
+          if (!matches.length || input.value.trim() !== q) return;
+          if (resultsEl) { resultsEl.remove(); resultsEl = null; }
+          resultsEl = document.createElement('div');
+          resultsEl.className = 'search-results';
+          resultsEl.innerHTML = matches.map(t => `
+            <div class="search-item" data-action="goto-transactions">
+              <div style="width:8px;height:8px;border-radius:50%;background:${Charts.getCatColor(t.category)};flex-shrink:0"></div>
+              <div style="flex:1;min-width:0">
+                <div style="font-size:13px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(t.description)}</div>
+                <div style="font-size:11px;color:#A79C8C">${escapeHtml(t.category)} · ${escapeHtml(t.date)}</div>
+              </div>
+              <div style="font-size:13px;font-family:'JetBrains Mono',monospace;color:${t.type === 'income' ? '#3E6154' : '#A6402F'}">${t.type === 'income' ? '+' : '-'}${fmt(t.amount)}</div>
+            </div>`).join('');
+          wrap.appendChild(resultsEl);
+        } catch { }
+      }, 300);
     });
     document.addEventListener('click', e => {
       if (!wrap?.contains(e.target) && resultsEl) { resultsEl.remove(); resultsEl = null; }

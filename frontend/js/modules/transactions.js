@@ -152,7 +152,9 @@ export const TransactionsModule = {
           original_amount: amount,
           exchange_rate: customRate
         });
-        const isCurrentMonth = new Date(date).toISOString().slice(0,7) === new Date().toISOString().slice(0,7);
+        const now = new Date();
+        const localMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+        const isCurrentMonth = String(date || '').slice(0, 7) === localMonth;
         if (type === 'expense' && isCurrentMonth) {
           budgetToastShown = await this.checkBudgetAfterSave(category);
         }
@@ -283,8 +285,9 @@ export const TransactionsModule = {
     if (filters.from && filters.to) parts.push(`date: <strong>${escapeHtml(filters.from)} to ${escapeHtml(filters.to)}</strong>`);
     else if (filters.from) parts.push(`after: <strong>${escapeHtml(filters.from)}</strong>`);
     else if (filters.to) parts.push(`before: <strong>${escapeHtml(filters.to)}</strong>`);
-    if (filters.min_amount) parts.push(`min: <strong>₹${escapeHtml(filters.min_amount)}</strong>`);
-    if (filters.max_amount) parts.push(`max: <strong>₹${escapeHtml(filters.max_amount)}</strong>`);
+    const currSym = (typeof getCurrencySymbol === 'function') ? getCurrencySymbol() : '₹';
+    if (filters.min_amount) parts.push(`min: <strong>${currSym}${escapeHtml(filters.min_amount)}</strong>`);
+    if (filters.max_amount) parts.push(`max: <strong>${currSym}${escapeHtml(filters.max_amount)}</strong>`);
 
     const filterDesc = parts.length > 0 ? parts.join(', ') : 'Applied filters';
     const sumOnPage = (txns || []).reduce((acc, t) => acc + (t.type === 'expense' ? -parseFloat(t.amount) : parseFloat(t.amount)), 0);
@@ -480,18 +483,12 @@ export const TransactionsModule = {
       exportBtn.disabled = true;
       exportBtn.textContent = 'Exporting...';
       try {
-        const res = await fetch(`/api/transactions/export-csv?${qs}`, { credentials: 'same-origin' });
-        if (!res.ok) throw new Error('Export failed');
-        const blob = await res.blob();
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `transactions-export-${new Date().toISOString().slice(0, 10)}.csv`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        URL.revokeObjectURL(url);
-        UI.toast('Filtered transactions exported to CSV!', 'success');
+        const filename = `transactions-export-${new Date().toISOString().slice(0, 10)}.csv`;
+        const { truncated } = await API.download(`/transactions/export-csv?${qs}`, filename);
+        UI.toast(
+          truncated ? 'Exported first 50,000 matching transactions (limit reached).' : 'Filtered transactions exported to CSV!',
+          truncated ? 'info' : 'success'
+        );
       } catch (err) {
         UI.toast('Export error: ' + (err.message || 'Failed'), 'error');
       } finally {

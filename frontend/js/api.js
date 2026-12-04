@@ -42,7 +42,8 @@ const API = {
   },
 
   getBase() {
-    const custom = localStorage.getItem('fl_api_url') || (window.FLOWLEDGER_API_URL || null);
+    const meta = document.querySelector?.('meta[name="api-base-url"]')?.content?.trim();
+    const custom = localStorage.getItem('fl_api_url') || meta || (window.FLOWLEDGER_API_URL || null);
     if (custom) return custom.replace(/\/+$/, '') + '/api';
     return '/api';
   },
@@ -178,23 +179,59 @@ const API = {
   deleteGroupExpense(groupId, expId) { return this.del(`/groups/${groupId}/expenses/${expId}`); },
   deleteGroup(id) { return this.del(`/groups/${id}`); },
 
+  async download(path, fallbackFilename) {
+    const headers = await this.headers();
+    delete headers['Content-Type'];
+    const base = this.getBase();
+    let res;
+    try {
+      res = await fetch(base + path, { headers, credentials: 'include' });
+    } catch {
+      throw new Error("You're offline — check your connection and try again.");
+    }
+    const tokenHeader = res.headers.get('x-auth-token');
+    if (tokenHeader) {
+      await this.setToken(tokenHeader);
+    }
+    if (res.status === 401) {
+      this.handleUnauthorized();
+      return { truncated: false };
+    }
+    if (!res.ok) {
+      let msg = 'Download failed';
+      try {
+        const text = await res.text();
+        try {
+          const j = JSON.parse(text);
+          msg = j.error || j.details || msg;
+        } catch {
+          if (text) msg = text;
+        }
+      } catch {}
+      throw new Error(msg);
+    }
+    const blob = await res.blob();
+    if (blob.size === 0) throw new Error('Empty file received');
+    const truncated = res.headers.get('x-export-truncated') === 'true';
+    const blobUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = blobUrl;
+    a.download = fallbackFilename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(blobUrl);
+    return { truncated };
+  },
+
   async exportCSV(queryString = '') {
     try {
-      const base = this.getBase();
-      const url = base + '/export/csv' + (queryString ? '?' + queryString : '');
-      const res = await fetch(url, {
-        headers: await this.headers(),
-        credentials: 'include'
-      });
-      if (!res.ok) throw new Error('Export failed');
-      const blob = await res.blob();
-      const blobUrl = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = blobUrl;
-      a.download = queryString ? `transactions-export-${new Date().toISOString().slice(0, 10)}.csv` : 'expenses.csv';
-      document.body.appendChild(a); a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(blobUrl);
+      const path = '/export/csv' + (queryString ? '?' + queryString : '');
+      const filename = queryString ? `transactions-export-${new Date().toISOString().slice(0, 10)}.csv` : 'expenses.csv';
+      const { truncated } = await this.download(path, filename);
+      if (truncated && typeof UI !== 'undefined' && UI.toast) {
+        UI.toast('Export reached the 50,000-row limit — filter by date for smaller batches.', 'info');
+      }
     } catch (e) {
       if (typeof UI !== 'undefined' && UI.toast) {
         UI.toast('CSV export failed: ' + e.message, 'error');

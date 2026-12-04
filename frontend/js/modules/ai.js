@@ -30,11 +30,11 @@ export const AIModule = {
     html = html.replace(/^### (.*$)/gim, '<h3>$1</h3>');
     html = html.replace(/^## (.*$)/gim, '<h2>$1</h2>');
     html = html.replace(/^# (.*$)/gim, '<h2>$1</h2>');
+    html = html.replace(/^&gt; (.*$)/gim, '<blockquote>$1</blockquote>');
+    html = html.replace(/^\s*[-•*]\s+(.*$)/gim, '<li>$1</li>');
     html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
     html = html.replace(/\*([^*]+)\*/g, '<em>$1</em>');
-    html = html.replace(/^> (.*$)/gim, '<blockquote>$1</blockquote>');
-    html = html.replace(/^\s*[-•*]\s+(.*$)/gim, '<li>$1</li>');
-    html = html.replace(/(<li>.*<\/li>)/s, '<ul>$1</ul>');
+    html = html.replace(/(?:<li>.*?<\/li>\r?\n?)+/gs, m => '<ul>' + m.replace(/\r?\n/g, '') + '</ul>');
     html = html.replace(/\n\n/g, '<br><br>').replace(/\n/g, '<br>');
     return html;
   },
