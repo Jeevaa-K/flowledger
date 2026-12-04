@@ -1,12 +1,22 @@
 const express = require('express');
 const { auth } = require('../middleware/auth');
 const { aiLimiter } = require('../middleware/security');
-const { groq, langfuse, createGroqCompletion, cleanLLMOutput, hasAiConsent, AI_CONSENT_ERROR, redactSensitiveText } = require('../services/ai');
+const { groq, langfuse, getModelForPersona, createGroqCompletion, cleanLLMOutput, hasAiConsent, AI_CONSENT_ERROR, redactSensitiveText } = require('../services/ai');
 const { db } = require('../db');
-const { safeError, sanitizeTags, getUserToday, getUserYearMonth, getPreviousMonth, isValidIsoDate, normalizeCategory } = require('../utils');
+const { safeError, sanitizeTags, getUserToday, getUserYearMonth, getPreviousMonth, isValidIsoDate, normalizeCategory, parsePositiveIntId } = require('../utils');
 const { normalizeCurrency } = require('../services/currency');
 const { DEFAULT_CATEGORIES } = require('../constants/categories');
 const router = express.Router();
+
+const VALID_AI_MODELS = new Set(['llama', 'deepseek', 'fast', 'chatgpt', 'claude']);
+
+function normalizeAiModel(model) {
+  if (model === undefined || model === null || model === '') return 'llama';
+  if (typeof model !== 'string' || !VALID_AI_MODELS.has(model)) return null;
+  if (model === 'chatgpt') return 'llama';
+  if (model === 'claude') return 'deepseek';
+  return model;
+}
 
 // ── Helpers for AI-initiated transaction saves ────────────────────────────────
 
@@ -25,14 +35,13 @@ async function resolveAccId(accountId, userId) {
 // ── AI Chat ───────────────────────────────────────────────────
 router.post('/ai/chat', auth, aiLimiter, async (req, res) => {
   const { message } = req.body;
-  if (!message) return res.status(400).json({ error: 'Message required' });
+  if (!message || typeof message !== 'string' || !message.trim()) return res.status(400).json({ error: 'Message required' });
   if (message.length > 1000) return res.status(400).json({ error: 'Message is too long (max 1000 characters)' });
   if (!groq) return res.status(503).json({ error: 'AI not configured' });
   if (!hasAiConsent(req.user)) return res.status(403).json(AI_CONSENT_ERROR);
 
-  let activeModel = req.body.model || 'llama';
-  if (activeModel === 'chatgpt') activeModel = 'llama';
-  if (activeModel === 'claude') activeModel = 'deepseek';
+  const activeModel = normalizeAiModel(req.body.model);
+  if (!activeModel) return res.status(400).json({ error: 'Invalid AI model' });
 
   const rawSessionId = req.body.session_id;
   let sessionId = null;
@@ -78,7 +87,7 @@ router.post('/ai/chat', auth, aiLimiter, async (req, res) => {
     const cats = await db.all(`SELECT category, SUM(amount) as total FROM transactions WHERE user_id=$1 AND type='expense' AND TO_CHAR(date,'YYYY-MM')=$2 GROUP BY category ORDER BY total DESC LIMIT 5`, [req.user.id, m]);
     const recent = await db.all('SELECT * FROM transactions WHERE user_id=$1 ORDER BY date DESC LIMIT 5', [req.user.id]);
 
-    const currentYear = new Date().getFullYear();
+    const currentYear = parseInt(today.slice(0, 4), 10);
     const monthlyHistory = await db.all(
       `SELECT TO_CHAR(date,'YYYY-MM') as month,
               SUM(CASE WHEN type='income'  THEN amount ELSE 0 END) as income,
@@ -173,9 +182,8 @@ router.post('/ai/chat', auth, aiLimiter, async (req, res) => {
     }
 
     let personaRules = '';
-    let groqModelChoice = process.env.GROQ_MODEL || 'qwen/qwen3.8-27b';
+    const groqModelChoice = getModelForPersona(activeModel);
     if (activeModel === 'deepseek') {
-      groqModelChoice = process.env.GROQ_REASONING_MODEL || 'qwen/qwen3.8-27b';
       personaRules = `You are DEEP REASONING AUDITOR, an advanced precision financial auditor on FlowLedger.
 TONE: Exceptionally thoughtful, rigorous, structured, and analytical.
 STYLE:
@@ -185,7 +193,6 @@ STYLE:
 - Calculate concrete metrics: savings rate %, burn rate, and discretionary buffer.
 - Emphasize risk mitigation, debt elimination, and long-term financial stability.`;
     } else if (activeModel === 'fast') {
-      groqModelChoice = process.env.GROQ_FAST_MODEL || 'qwen/qwen3.8-27b';
       personaRules = `You are ULTRA-FAST ASSISTANT, an ultra-responsive financial assistant.
 TONE: Crisp, direct, concise (under 80 words).
 STYLE: Give immediate numerical answers, calculations, and punchy bullet points without pleasantries or fluff.`;
@@ -253,10 +260,16 @@ STRICT OPERATIONAL RULES:
     );
     history.reverse();
 
+    const redactedHistory = history.slice(-8).map(h => ({
+      role: h.role,
+      content: redactSensitiveText(h.content)
+    }));
+    const redactedMessage = redactSensitiveText(message);
+
     let trace = null, generation = null;
     if (langfuse) {
-      trace = langfuse.trace({ name: 'nova-chat', input: message, userId: String(req.user.id), sessionId });
-      generation = trace.generation({ name: `groq-${activeModel}`, model: groqModelChoice, input: [{ role: 'system', content: systemPrompt }, ...history.slice(-8)], modelParameters: { max_tokens: 600, temperature: 0.3 } });
+      trace = langfuse.trace({ name: 'nova-chat', input: redactedMessage, userId: String(req.user.id), sessionId });
+      generation = trace.generation({ name: `groq-${activeModel}`, model: groqModelChoice, input: [{ role: 'system', content: systemPrompt }, ...redactedHistory], modelParameters: { max_tokens: 600, temperature: 0.3 } });
     }
 
     const start = Date.now();
@@ -264,7 +277,7 @@ STRICT OPERATIONAL RULES:
     try {
       const completion = await createGroqCompletion({
         model: groqModelChoice,
-        messages: [{ role: 'system', content: systemPrompt }, ...history.slice(-8)],
+        messages: [{ role: 'system', content: systemPrompt }, ...redactedHistory],
         response_format: { type: 'json_object' },
         max_tokens: 600,
         temperature: 0.3
@@ -358,12 +371,12 @@ router.get('/ai/sessions', auth, async (req, res) => {
 router.post('/ai/sessions', auth, async (req, res) => {
   try {
     const { title = 'New Conversation', model = 'llama' } = req.body;
-    let normalizedModel = model;
-    if (normalizedModel === 'chatgpt') normalizedModel = 'llama';
-    if (normalizedModel === 'claude') normalizedModel = 'deepseek';
+    const normalizedModel = normalizeAiModel(model);
+    if (!normalizedModel) return res.status(400).json({ error: 'Invalid AI model' });
+    const safeTitle = typeof title === 'string' && title.trim() ? title.trim().slice(0, 80) : 'New Conversation';
     const session = await db.get(
       `INSERT INTO ai_sessions (user_id, title, model) VALUES ($1, $2, $3) RETURNING *`,
-      [req.user.id, title.slice(0, 80), normalizedModel]
+      [req.user.id, safeTitle, normalizedModel]
     );
     res.json(session);
   } catch (e) { safeError(res, e, 'Create AI session'); }
@@ -371,7 +384,9 @@ router.post('/ai/sessions', auth, async (req, res) => {
 
 router.get('/ai/sessions/:id', auth, async (req, res) => {
   try {
-    const session = await db.get(`SELECT * FROM ai_sessions WHERE id=$1 AND user_id=$2`, [req.params.id, req.user.id]);
+    const id = parsePositiveIntId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'Invalid session ID' });
+    const session = await db.get(`SELECT * FROM ai_sessions WHERE id=$1 AND user_id=$2`, [id, req.user.id]);
     if (!session) return res.status(404).json({ error: 'Session not found' });
     const messages = await db.all(
       `SELECT id, role, content, model, created_at FROM ai_chats WHERE session_id=$1 AND user_id=$2 ORDER BY created_at ASC`,
@@ -383,7 +398,10 @@ router.get('/ai/sessions/:id', auth, async (req, res) => {
 
 router.delete('/ai/sessions/:id', auth, async (req, res) => {
   try {
-    await db.run(`DELETE FROM ai_sessions WHERE id=$1 AND user_id=$2`, [req.params.id, req.user.id]);
+    const id = parsePositiveIntId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'Invalid session ID' });
+    const result = await db.run(`DELETE FROM ai_sessions WHERE id=$1 AND user_id=$2`, [id, req.user.id]);
+    if (result.rowCount === 0) return res.status(404).json({ error: 'Session not found' });
     res.json({ success: true });
   } catch (e) { safeError(res, e, 'Delete AI session'); }
 });

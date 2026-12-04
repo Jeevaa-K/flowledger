@@ -21,9 +21,9 @@ console.log(apiKey ? 'GROQ_API_KEY configured' : 'GROQ_API_KEY not set — AI fe
 if (apiKey) { groq = new Groq({ apiKey }); console.log('Groq AI enabled'); }
 
 // Verified active chat models from GET https://api.groq.com/openai/v1/models:
-// 1. qwen/qwen3.8-27b
-// 2. openai/gpt-oss-120b
-// 3. openai/gpt-oss-20b
+// 1. qwen/qwen3.8-27b   (general / strategic advisor)
+// 2. openai/gpt-oss-120b (deep reasoning auditor)
+// 3. openai/gpt-oss-20b  (ultra-fast assistant)
 const KNOWN_ACTIVE_MODELS = [
   'qwen/qwen3.8-27b',
   'openai/gpt-oss-120b',
@@ -31,11 +31,21 @@ const KNOWN_ACTIVE_MODELS = [
 ];
 
 const PRIMARY_MODEL = process.env.GROQ_MODEL || 'qwen/qwen3.8-27b';
+const REASONING_MODEL = process.env.GROQ_REASONING_MODEL || 'openai/gpt-oss-120b';
+const FAST_MODEL = process.env.GROQ_FAST_MODEL || 'openai/gpt-oss-20b';
 
 const GROQ_MODELS = Array.from(new Set([
   PRIMARY_MODEL,
+  REASONING_MODEL,
+  FAST_MODEL,
   ...KNOWN_ACTIVE_MODELS
 ])).filter(Boolean);
+
+function getModelForPersona(persona) {
+  if (persona === 'deepseek' || persona === 'claude') return REASONING_MODEL;
+  if (persona === 'fast') return FAST_MODEL;
+  return PRIMARY_MODEL;
+}
 
 // Validate configured model on startup asynchronously
 if (groq && process.env.NODE_ENV !== 'test') {
@@ -124,6 +134,10 @@ function redactSensitiveText(text) {
     .replace(/\b(?:\d[ -]*?){13,19}\b/g, '[REDACTED_CARD]')
     // Account / card references like "A/c XX1234", "Account No. 1234567890", "Card ending 4567"
     .replace(/\b((?:a\/c|acct|account|card)\s*(?:no\.?|number|ending(?:\s+in)?|#)?\s*[:\-]?\s*)([xX*\d-]{3,20})/gi, '$1[REDACTED_ACCOUNT]')
+    // OTP / PIN / CVV codes
+    .replace(/\b((?:otp|pin|cvv|cvc)\s*(?:is|code|:|\-)?\s*)\d{3,8}\b/gi, '$1[REDACTED_SECRET]')
+    // Indian PAN numbers (5 letters + 4 digits + 1 letter)
+    .replace(/\b[A-Z]{5}\d{4}[A-Z]\b/g, '[REDACTED_PAN]')
     // IFSC codes (4 letters + 0 + 6 alphanumeric)
     .replace(/\b[A-Z]{4}0[A-Z0-9]{6}\b/g, '[REDACTED_IFSC]')
     // Email addresses (preserves UPI VPAs without a TLD like merchant@ybl)
@@ -160,6 +174,7 @@ module.exports = {
   groq,
   langfuse,
   GROQ_MODELS,
+  getModelForPersona,
   createGroqCompletion,
   cleanLLMOutput,
   hasAiConsent,
