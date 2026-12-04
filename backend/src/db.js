@@ -27,6 +27,10 @@ const pool = new Pool({
   ssl: buildSsl()
 });
 
+pool.on('error', (err) => {
+  console.error('Unexpected idle PostgreSQL client error:', err.message);
+});
+
 const db = {
   query: (text, params) => pool.query(text, params),
   get: async (text, params) => (await pool.query(text, params)).rows[0],
@@ -136,6 +140,15 @@ async function initDB() {
   await db.run(`ALTER TABLE transactions ADD COLUMN IF NOT EXISTS split_id TEXT`);
   await db.run(`CREATE INDEX IF NOT EXISTS idx_transactions_tags ON transactions USING GIN (tags)`);
   await db.run(`CREATE INDEX IF NOT EXISTS idx_transactions_split_id ON transactions (split_id)`);
+  await db.run(`CREATE INDEX IF NOT EXISTS idx_transactions_user_date ON transactions (user_id, date DESC)`);
+  await db.run(`CREATE INDEX IF NOT EXISTS idx_transactions_account_id ON transactions (account_id)`);
+  await db.run(`CREATE INDEX IF NOT EXISTS idx_budgets_user_id ON budgets (user_id)`);
+  await db.run(`CREATE INDEX IF NOT EXISTS idx_goals_user_id ON goals (user_id)`);
+  await db.run(`CREATE INDEX IF NOT EXISTS idx_accounts_user_id ON accounts (user_id)`);
+  await db.run(`CREATE INDEX IF NOT EXISTS idx_recurring_user_active ON recurring (user_id, active)`);
+  await db.run(`CREATE INDEX IF NOT EXISTS idx_ai_sessions_user_id ON ai_sessions (user_id)`);
+  await db.run(`CREATE INDEX IF NOT EXISTS idx_ai_chats_user_id ON ai_chats (user_id)`);
+  await db.run(`CREATE INDEX IF NOT EXISTS idx_ai_chats_session_id ON ai_chats (session_id)`);
   // ── Group Expense Splitting Tables ─────────────────────────────
   await db.run(`CREATE TABLE IF NOT EXISTS groups (
     id SERIAL PRIMARY KEY,
@@ -169,6 +182,12 @@ async function initDB() {
     member_id INTEGER NOT NULL REFERENCES group_members(id) ON DELETE CASCADE,
     split_amount NUMERIC NOT NULL
   )`);
+  await db.run(`CREATE INDEX IF NOT EXISTS idx_groups_user_id ON groups (user_id)`);
+  await db.run(`CREATE INDEX IF NOT EXISTS idx_group_members_group_id ON group_members (group_id)`);
+  await db.run(`CREATE INDEX IF NOT EXISTS idx_group_expenses_group_id ON group_expenses (group_id)`);
+  await db.run(`CREATE INDEX IF NOT EXISTS idx_group_expenses_payer_id ON group_expenses (payer_id)`);
+  await db.run(`CREATE INDEX IF NOT EXISTS idx_group_splits_expense_id ON group_splits (expense_id)`);
+  await db.run(`CREATE INDEX IF NOT EXISTS idx_group_splits_member_id ON group_splits (member_id)`);
   await db.run(`ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER DEFAULT 1`);
   await db.run(`ALTER TABLE users ADD COLUMN IF NOT EXISTS timezone TEXT DEFAULT 'Asia/Kolkata'`);
   await db.run(`ALTER TABLE users ADD COLUMN IF NOT EXISTS ai_consent BOOLEAN NOT NULL DEFAULT false`);
@@ -182,6 +201,7 @@ async function initDB() {
     created_at TIMESTAMP DEFAULT NOW()
   )`);
   await db.run(`CREATE INDEX IF NOT EXISTS idx_password_resets_hash ON password_resets (token_hash)`);
+  await db.run(`CREATE INDEX IF NOT EXISTS idx_password_resets_user_id ON password_resets (user_id)`);
   await db.run(`ALTER TABLE recurring ADD COLUMN IF NOT EXISTS currency TEXT DEFAULT '₹'`);
   await db.run(`ALTER TABLE recurring ADD COLUMN IF NOT EXISTS tags TEXT[] DEFAULT '{}'`);
   await db.run(`CREATE TABLE IF NOT EXISTS fx_rates (

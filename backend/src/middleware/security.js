@@ -1,25 +1,36 @@
 const helmet = require('helmet');
 const cors = require('cors');
 const rateLimit = require('express-rate-limit');
-const { allowedOrigins } = require('../config');
+const { allowedOrigins, isProd } = require('../config');
 
-// Scripts: same-origin files + cdnjs only — no inline script execution.
+// Scripts: same-origin files only — no inline script execution.
 // (Styles still allow 'unsafe-inline' because the UI uses style="" attributes.)
 // Hybrid & PWA: allows service worker, web manifest, and Capacitor native origins.
+const connectSources = Array.from(new Set([
+  "'self'",
+  'capacitor://localhost',
+  'http://localhost',
+  'https://localhost',
+  ...allowedOrigins
+]));
+
 const securityHeaders = helmet({
   contentSecurityPolicy: {
     directives: {
       defaultSrc: ["'self'", 'capacitor://localhost', 'http://localhost'],
-      scriptSrc: ["'self'", 'https://cdnjs.cloudflare.com'],
+      scriptSrc: ["'self'"],
       scriptSrcAttr: ["'none'"],
       styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
       fontSrc: ["'self'", 'data:', 'https://fonts.gstatic.com'],
       imgSrc: ["'self'", 'data:', 'blob:'],
-      connectSrc: ["'self'", 'capacitor://localhost', 'http://localhost', 'https:'],
+      connectSrc: connectSources,
       manifestSrc: ["'self'"],
-      workerSrc: ["'self'"]
+      workerSrc: ["'self'"],
+      // Disable upgrade-insecure-requests in non-production so LAN plain-HTTP phone testing works
+      upgradeInsecureRequests: isProd ? [] : null
     }
   },
+  hsts: isProd ? undefined : false,
   crossOriginEmbedderPolicy: false
 });
 
@@ -64,13 +75,37 @@ function originGuard(req, res, next) {
   res.status(403).json({ error: 'Cross-origin request blocked' });
 }
 
-const authLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 20,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { error: 'Too many attempts. Please try again in a few minutes.' }
+// Separate per-endpoint, per-account/IP rate limiters that skip successful
+// requests so shared-NAT users cannot lock each other out and valid logins
+// never count toward brute-force thresholds.
+const createAuthBucketLimiter = ({ max, windowMs = 15 * 60 * 1000, keyFn, skipSuccessfulRequests = true }) =>
+  rateLimit({
+    windowMs,
+    max,
+    skipSuccessfulRequests,
+    keyGenerator: keyFn,
+    validate: { ip: false },
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Too many attempts. Please try again in a few minutes.' }
+  });
+
+const emailKey = (prefix) => (req) => {
+  const email = typeof req.body?.email === 'string' ? req.body.email.toLowerCase().trim() : '';
+  return `${prefix}:${req.ip || 'ip'}:${email || 'anon'}`;
+};
+
+const loginLimiter = createAuthBucketLimiter({ max: 15, keyFn: emailKey('login') });
+const registerLimiter = createAuthBucketLimiter({ max: 10, keyFn: (req) => `reg:${req.ip || 'ip'}`, skipSuccessfulRequests: false });
+const forgotLimiter = createAuthBucketLimiter({ max: 5, keyFn: emailKey('forgot'), skipSuccessfulRequests: false });
+const resetLimiter = createAuthBucketLimiter({ max: 10, keyFn: (req) => `reset:${req.ip || 'ip'}` });
+const demoLimiter = createAuthBucketLimiter({ max: 30, keyFn: (req) => `demo:${req.ip || 'ip'}` });
+const credentialLimiter = createAuthBucketLimiter({
+  max: 10,
+  keyFn: (req) => (req.user && req.user.id ? `cred:user:${req.user.id}` : `cred:${req.ip || 'ip'}`)
 });
+// Keep legacy export alias for any external caller
+const authLimiter = loginLimiter;
 
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -91,4 +126,17 @@ const aiLimiter = rateLimit({
   message: { error: 'Too many AI requests. Please wait a minute and try again.' }
 });
 
-module.exports = { securityHeaders, corsMiddleware, originGuard, authLimiter, apiLimiter, aiLimiter };
+module.exports = {
+  securityHeaders,
+  corsMiddleware,
+  originGuard,
+  authLimiter,
+  loginLimiter,
+  registerLimiter,
+  forgotLimiter,
+  resetLimiter,
+  demoLimiter,
+  credentialLimiter,
+  apiLimiter,
+  aiLimiter
+};

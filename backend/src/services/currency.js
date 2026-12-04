@@ -45,6 +45,12 @@ const SYMBOL_TO_CODE = {
   'fr': 'CHF', 'chf': 'CHF'
 };
 
+function isSupportedCurrency(input) {
+  if (typeof input !== 'string' || !input.trim()) return false;
+  const clean = input.trim().toLowerCase();
+  return Boolean(SYMBOL_TO_CODE[clean] || CURRENCIES[clean.toUpperCase()]);
+}
+
 function normalizeCurrency(input) {
   if (!input) return CURRENCIES.INR;
   const clean = String(input).trim().toLowerCase();
@@ -80,7 +86,9 @@ async function refreshFxRates() {
 
     // 1. Primary: Frankfurter API (free, reliable ECB data)
     try {
-      const res = await fetch('https://api.frankfurter.app/latest?from=USD');
+      const res = await fetch('https://api.frankfurter.app/latest?from=USD', {
+        signal: AbortSignal.timeout(5000)
+      });
       if (res.ok) {
         const data = await res.json();
         if (data && data.rates && typeof data.rates === 'object') {
@@ -92,7 +100,9 @@ async function refreshFxRates() {
     // 2. Secondary fallback API
     if (!freshRates) {
       try {
-        const res = await fetch('https://open.er-api.com/v6/latest/USD');
+        const res = await fetch('https://open.er-api.com/v6/latest/USD', {
+          signal: AbortSignal.timeout(5000)
+        });
         if (res.ok) {
           const data = await res.json();
           if (data && data.rates && typeof data.rates === 'object') {
@@ -147,9 +157,9 @@ function getExchangeRate(fromInput, toInput) {
   const fromUsdRate = cachedRatesUsd[from] || DEFAULT_RATES_USD[from] || 1.0;
   const toUsdRate = cachedRatesUsd[to] || DEFAULT_RATES_USD[to] || 1.0;
 
-  // Rate: (1 / fromUsdRate) * toUsdRate
+  // Rate: (1 / fromUsdRate) * toUsdRate (6 decimal places avoids precision loss on small-value pairs)
   const rate = toUsdRate / fromUsdRate;
-  return Math.round(rate * 10000) / 10000;
+  return Math.round(rate * 1000000) / 1000000;
 }
 
 /**
@@ -197,13 +207,15 @@ function getAllRates(baseInput = 'INR') {
     base,
     baseMeta: CURRENCIES[base],
     rates,
-    lastUpdated: lastFetchedAt || new Date().toISOString()
+    lastUpdated: lastFetchedAt,
+    isFallback: !lastFetchedAt
   };
 }
 
 module.exports = {
   CURRENCIES,
   DEFAULT_RATES_USD,
+  isSupportedCurrency,
   normalizeCurrency,
   getExchangeRate,
   convertCurrency,

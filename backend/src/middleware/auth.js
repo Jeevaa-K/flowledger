@@ -72,9 +72,10 @@ const auth = async (req, res, next) => {
     req.isDemo = isDemoUser(user);
 
     // If this is a demo account attempting a state-changing operation on any protected route
-    // (except safe demo endpoints like /api/auth/logout), enforce read-only restriction.
+    // (except safe stateless/session endpoints like logout and currency converter), enforce read-only restriction.
+    const DEMO_ALLOWED_POST_PATHS = new Set(['/auth/logout', '/currencies/convert', '/ai/parse-text', '/ai/parse-sms']);
     const isStateMutation = req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS';
-    if (req.isDemo && isStateMutation && req.path !== '/auth/logout') {
+    if (req.isDemo && isStateMutation && !DEMO_ALLOWED_POST_PATHS.has(req.path)) {
       return res.status(403).json({
         error: 'Demo account is read-only. Data modifications are disabled.'
       });

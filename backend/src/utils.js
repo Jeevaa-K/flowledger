@@ -54,11 +54,99 @@ function getPreviousMonth(timezone = 'Asia/Kolkata', date = new Date()) {
   return `${prevYear}-${prevMonth}`;
 }
 
-// Validates password meets 8+ characters, letters and numbers (min 6 in test environment)
+const { CATEGORY_ALIASES } = require('./constants/categories');
+
+const MAX_AMOUNT = 1e10; // 10 billion upper bound to prevent numeric overflow/abuse
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
+function parsePositiveIntId(val) {
+  if (typeof val === 'number') {
+    return Number.isInteger(val) && val > 0 && val <= 2147483647 ? val : null;
+  }
+  if (typeof val !== 'string' || !/^\d+$/.test(val.trim())) return null;
+  const num = Number(val.trim());
+  return Number.isSafeInteger(num) && num > 0 && num <= 2147483647 ? num : null;
+}
+
+function isValidAmount(val, { allowZero = false, allowNegative = false } = {}) {
+  const num = typeof val === 'number' ? val : parseFloat(val);
+  if (!Number.isFinite(num)) return false;
+  if (Math.abs(num) > MAX_AMOUNT) return false;
+  if (!allowNegative && num < 0) return false;
+  if (!allowZero && num === 0) return false;
+  return true;
+}
+
+function isValidTimezone(tz) {
+  if (typeof tz !== 'string' || !tz.trim() || tz.length > 64) return false;
+  try {
+    Intl.DateTimeFormat(undefined, { timeZone: tz.trim() });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function parseMonthYearQuery(query = {}, tz = 'Asia/Kolkata') {
+  const hasMonth = query.month !== undefined && query.month !== '';
+  const hasYear = query.year !== undefined && query.year !== '';
+  if (hasMonth !== hasYear) {
+    return { error: 'Both month and year are required together' };
+  }
+  if (!hasMonth && !hasYear) {
+    const ym = getUserYearMonth(tz);
+    const [y, m] = ym.split('-').map(Number);
+    return { month: m, year: y, ym };
+  }
+  if (!/^\d{1,2}$/.test(String(query.month).trim()) || !/^\d{4}$/.test(String(query.year).trim())) {
+    return { error: 'Invalid month or year' };
+  }
+  const month = parseInt(String(query.month).trim(), 10);
+  const year = parseInt(String(query.year).trim(), 10);
+  if (month < 1 || month > 12 || year < 2000 || year > 2100) {
+    return { error: 'Month must be 1-12 and year must be 2000-2100' };
+  }
+  return { month, year, ym: `${year}-${String(month).padStart(2, '0')}` };
+}
+
+function getMonthDateRange(ym) {
+  const [y, m] = ym.split('-').map(Number);
+  const start = `${ym}-01`;
+  const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const end = `${ym}-${String(lastDay).padStart(2, '0')}`;
+  return { start, end };
+}
+
+function isValidIsoDate(str) {
+  if (typeof str !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(str)) return false;
+  const d = new Date(`${str}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === str;
+}
+
+function normalizeCategory(cat, validCats, fallback = 'Other') {
+  if (typeof cat !== 'string') return fallback;
+  const trimmed = cat.trim().toLowerCase();
+  if (!trimmed) return fallback;
+  const exact = validCats.find(c => String(c).toLowerCase() === trimmed);
+  if (exact) return exact;
+  const aliased = CATEGORY_ALIASES[trimmed];
+  if (aliased) {
+    const match = validCats.find(c => String(c).toLowerCase() === aliased.toLowerCase());
+    if (match) return match;
+    return aliased;
+  }
+  return fallback;
+}
+
+const COMMON_WEAK_PASSWORD_RE = /^(password\d*|qwerty\d*|letmein\d*|welcome\d*|admin\d*|abc123\d*|123456\d*[a-z]?|[a-z]+\d)$/i;
+
+// Validates password meets 8+ characters (max 72 bytes for bcrypt), letters and numbers (min 6 in test environment)
 function isValidPassword(password) {
   if (typeof password !== 'string') return false;
+  if (Buffer.byteLength(password, 'utf8') > 72) return false;
   if (process.env.NODE_ENV === 'test') return password.length >= 6;
-  if (password.length < 8 || password.length > 200) return false;
+  if (password.length < 8) return false;
+  if (COMMON_WEAK_PASSWORD_RE.test(password)) return false;
   return /[a-zA-Z]/.test(password) && /[0-9]/.test(password);
 }
 
@@ -94,13 +182,21 @@ function pdfSafeText(val, fallback = '') {
 // formula when the file is opened in Excel/Sheets (CSV injection).
 function csvField(val) {
   let s = String(val ?? '');
-  if (/^[=+\-@]/.test(s)) s = "'" + s;
+  if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
   return `"${s.replace(/"/g, '""')}"`;
 }
 
 // Builds parameterized WHERE clause and ORDER BY for transactions list and CSV export
 function buildTransactionFilters(query = {}, userId = query.userId || query.user_id) {
   const { type, category, from, to, account_id, tag, search, min_amount, max_amount, sort = 'date_desc' } = query;
+  if (from && !isValidIsoDate(String(from))) return { error: 'Invalid "from" date (expected YYYY-MM-DD)' };
+  if (to && !isValidIsoDate(String(to))) return { error: 'Invalid "to" date (expected YYYY-MM-DD)' };
+  let parsedAccId = null;
+  if (account_id !== undefined && account_id !== '') {
+    parsedAccId = parsePositiveIntId(String(account_id));
+    if (!parsedAccId) return { error: 'Invalid account_id' };
+  }
+
   let where = ' WHERE user_id=$1';
   const params = [userId];
   let i = 2;
@@ -108,7 +204,7 @@ function buildTransactionFilters(query = {}, userId = query.userId || query.user
   if (category) { where += ` AND category=$${i++}`; params.push(category); }
   if (from) { where += ` AND date>=$${i++}`; params.push(from); }
   if (to) { where += ` AND date<=$${i++}`; params.push(to); }
-  if (account_id) { where += ` AND account_id=$${i++}`; params.push(account_id); }
+  if (parsedAccId) { where += ` AND account_id=$${i++}`; params.push(parsedAccId); }
   if (tag) { where += ` AND $${i++} = ANY(tags)`; params.push(tag.trim().toLowerCase()); }
   if (search && search.trim()) {
     where += ` AND (description ILIKE $${i} OR notes ILIKE $${i} OR category ILIKE $${i})`;
@@ -155,21 +251,9 @@ function createMonthlyCache(maxEntries = 500) {
   };
 }
 
-function isValidIsoDate(str) {
-  if (typeof str !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(str)) return false;
-  const d = new Date(`${str}T00:00:00Z`);
-  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === str;
-}
-
-function normalizeCategory(cat, validCats, fallback = 'Other') {
-  if (typeof cat !== 'string') return fallback;
-  const trimmed = cat.trim().toLowerCase();
-  if (!trimmed) return fallback;
-  const match = validCats.find(c => String(c).toLowerCase() === trimmed);
-  return match || fallback;
-}
-
 module.exports = {
+  MAX_AMOUNT,
+  HEX_COLOR_RE,
   safeError,
   sanitizeTags,
   EMAIL_RE,
@@ -179,7 +263,12 @@ module.exports = {
   getUserToday,
   getUserYearMonth,
   getPreviousMonth,
+  getMonthDateRange,
+  parseMonthYearQuery,
   isValidPassword,
+  isValidAmount,
+  isValidTimezone,
+  parsePositiveIntId,
   buildTransactionFilters,
   createMonthlyCache,
   isValidIsoDate,
