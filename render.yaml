@@ -17,11 +17,6 @@ services:
         value: "false"
       - key: JWT_SECRET
         generateValue: true
-      - key: APP_URL
-        fromService:
-          type: web
-          name: flowledger
-          property: host
       - key: GROQ_API_KEY
         sync: false
       - key: RESEND_API_KEY

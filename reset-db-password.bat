@@ -22,11 +22,22 @@ if %errorLevel% neq 0 (
 
 title PostgreSQL Password Reset
 
-set "HBA=C:\Program Files\PostgreSQL\18\data\pg_hba.conf"
-set "BIN=C:\Program Files\PostgreSQL\18\bin"
+set "PG_VER="
+for %%V in (18 17 16 15 14) do (
+    if not defined PG_VER if exist "C:\Program Files\PostgreSQL\%%V\data\pg_hba.conf" set "PG_VER=%%V"
+)
+if not defined PG_VER (
+    echo [ERROR] Could not find PostgreSQL 14-18 in "C:\Program Files\PostgreSQL".
+    pause
+    exit /b 1
+)
+
+set "HBA=C:\Program Files\PostgreSQL\%PG_VER%\data\pg_hba.conf"
+set "BIN=C:\Program Files\PostgreSQL\%PG_VER%\bin"
+set "SVC=postgresql-x64-%PG_VER%"
 
 echo ========================================================
-echo  FlowLedger - PostgreSQL 18 Local Setup
+echo  FlowLedger - PostgreSQL %PG_VER% Local Setup
 echo ========================================================
 echo.
 
@@ -40,21 +51,34 @@ echo [1/5] Backing up pg_hba.conf...
 copy /Y "%HBA%" "%HBA%.bak" >nul
 
 echo [2/5] Enabling temporary trust authentication...
-powershell -NoProfile -Command "(Get-Content '%HBA%') -replace 'host\s+all\s+all\s+(127\.0\.0\.1/32|::1/128)\s+scram-sha-256', 'host all all $1 trust' | Set-Content '%HBA%'"
+powershell -NoProfile -Command "$c = Get-Content -LiteralPath '%HBA%'; $c = $c -replace '^(host\s+all\s+all\s+(?:127\.0\.0\.1/32|::1/128)\s+)(?:scram-sha-256|md5|password)\b', '$1trust'; Set-Content -LiteralPath '%HBA%' -Value $c"
 
-echo [3/5] Restarting PostgreSQL service...
-net stop postgresql-x64-18 >nul 2>&1
-net start postgresql-x64-18
+echo [3/5] Restarting PostgreSQL service (%SVC%)...
+net stop %SVC% >nul 2>&1
+net start %SVC%
 
 echo [4/5] Resetting 'postgres' password to 'password' and creating 'flowledger' database...
+set "ERR=0"
 "%BIN%\psql.exe" -U postgres -c "ALTER USER postgres WITH PASSWORD 'password';"
-"%BIN%\psql.exe" -U postgres -c "CREATE DATABASE flowledger;"
+if %errorlevel% neq 0 set "ERR=1"
+"%BIN%\psql.exe" -U postgres -tAc "SELECT 1 FROM pg_database WHERE datname='flowledger'" | findstr /b /c:"1" >nul
+if %errorlevel% neq 0 (
+    "%BIN%\psql.exe" -U postgres -c "CREATE DATABASE flowledger;"
+    if %errorlevel% neq 0 set "ERR=1"
+)
 
 echo [5/5] Restoring original security configuration...
 copy /Y "%HBA%.bak" "%HBA%" >nul
 del "%HBA%.bak" >nul 2>&1
-net stop postgresql-x64-18 >nul 2>&1
-net start postgresql-x64-18
+net stop %SVC% >nul 2>&1
+net start %SVC%
+
+if "%ERR%"=="1" (
+    echo.
+    echo [ERROR] One or more PostgreSQL setup commands failed. Original pg_hba.conf has been restored.
+    pause
+    exit /b 1
+)
 
 echo.
 echo ========================================================

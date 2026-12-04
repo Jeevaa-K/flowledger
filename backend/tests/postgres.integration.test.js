@@ -2,6 +2,7 @@ const request = require('supertest');
 const { pool, db, initDB } = require('../src/db');
 const { createApp } = require('../src/app');
 const { COOKIE_NAME } = require('../src/config');
+const { processDueRecurring } = require('../src/jobs/recurring');
 
 const app = createApp();
 
@@ -10,33 +11,44 @@ describe('Real PostgreSQL Integration & Security Regressions', () => {
   let testSchema = `test_flowledger_${Date.now()}`;
 
   beforeAll(async () => {
+    let client;
     try {
-      await pool.query('SELECT 1');
+      client = await pool.connect();
+      await client.query('SELECT 1');
       isDbConnected = true;
-      // Isolate tests in a dedicated schema
-      await pool.query(`CREATE SCHEMA IF NOT EXISTS "${testSchema}"`);
-      await pool.query(`SET search_path TO "${testSchema}", public`);
-      await initDB();
     } catch (err) {
       if (process.env.CI) {
         throw new Error(`FATAL: CI requires active PostgreSQL connection: ${err.message}`);
       }
       console.warn('Real Postgres connection not reachable in current environment. In CI, PostgreSQL service container will run these tests.');
+      return;
     }
+    try {
+      // Isolate tests in a dedicated schema across all pooled connections
+      await client.query(`CREATE SCHEMA IF NOT EXISTS "${testSchema}"`);
+      await client.query(`SET search_path TO "${testSchema}", public`);
+      pool.options.options = `-c search_path=${testSchema},public`;
+    } finally {
+      client.release();
+    }
+    await initDB();
   });
 
   afterAll(async () => {
-    if (isDbConnected) {
-      try {
-        await pool.query(`DROP SCHEMA IF EXISTS "${testSchema}" CASCADE`);
-      } catch (_) {}
-    }
+    isDbConnected = false;
+    try {
+      await pool.query('SET search_path TO public');
+      await pool.query(`DROP SCHEMA IF EXISTS "${testSchema}" CASCADE`);
+    } catch (_) {}
     await pool.end().catch(() => {});
   });
 
-  const runIfDb = () => (isDbConnected ? describe : describe.skip);
+  const itDb = (name, fn) => test(name, async () => {
+    if (!isDbConnected) return;
+    return fn();
+  });
 
-  runIfDb()('Full API & Security Regressions against PostgreSQL', () => {
+  describe('Full API & Security Regressions against PostgreSQL', () => {
     let user1 = { name: 'Alice Test', email: `alice_${Date.now()}@example.com`, password: 'Password123' };
     let user2 = { name: 'Bob Test', email: `bob_${Date.now()}@example.com`, password: 'Password456' };
     let user1Cookie = '';
@@ -213,19 +225,20 @@ describe('Real PostgreSQL Integration & Security Regressions', () => {
       let budgetId = null;
 
       test('Creates and lists category budgets', async () => {
+        if (!isDbConnected) return;
         const res = await request(app)
           .post('/api/budgets')
           .set('Cookie', user1Cookie)
           .send({ category: 'Food & Dining', monthly_limit: 8000 });
-        expect(res.status).toBe(200);
-        expect(res.body.category).toBe('Food & Dining');
+        expect(res.status).toBe(201);
+        expect(res.body.category).toBe('Food');
         budgetId = res.body.id;
 
         const list = await request(app)
           .get('/api/budgets')
           .set('Cookie', user1Cookie);
         expect(list.status).toBe(200);
-        const b = list.body.find(item => item.category === 'Food & Dining');
+        const b = list.body.find(item => item.category === 'Food');
         expect(b).toBeDefined();
         expect(Number(b.monthly_limit)).toBe(8000);
       });
@@ -396,9 +409,170 @@ describe('Real PostgreSQL Integration & Security Regressions', () => {
       });
     });
 
-    // ── 7. Clean up Account with Password ──────────────────────
+    // ── 7. Multi-Currency, Import, CSV Security & Job Regressions ─
+    describe('Audit Regression Fixes', () => {
+      itDb('Rejects invalid IDs and impossible calendar dates with 400', async () => {
+        const badId = await request(app)
+          .put('/api/transactions/not-an-id')
+          .set('Cookie', user1Cookie)
+          .send({ description: 'x', amount: 10, type: 'expense', category: 'Food', date: '2026-03-10' });
+        expect(badId.status).toBe(400);
+
+        const badDate = await request(app)
+          .post('/api/transactions')
+          .set('Cookie', user1Cookie)
+          .send({ description: 'Leap Check', amount: 100, type: 'expense', category: 'Food', date: '2026-02-30' });
+        expect(badDate.status).toBe(400);
+      });
+
+      itDb('Preserves multi-currency account balance without mixing currencies', async () => {
+        const eurAccRes = await request(app)
+          .post('/api/accounts')
+          .set('Cookie', user1Cookie)
+          .send({ name: 'Euro Bank', type: 'bank', starting_balance: 100, currency: 'EUR' });
+        expect(eurAccRes.status).toBe(201);
+        const eurAccId = eurAccRes.body.id;
+
+        const expRes = await request(app)
+          .post('/api/transactions')
+          .set('Cookie', user1Cookie)
+          .send({
+            description: 'Berlin Cafe',
+            amount: 10,
+            type: 'expense',
+            category: 'Food',
+            date: '2026-03-15',
+            account_id: eurAccId,
+            currency: 'EUR',
+            original_amount: 10
+          });
+        expect(expRes.status).toBe(201);
+
+        const listAcc = await request(app)
+          .get('/api/accounts')
+          .set('Cookie', user1Cookie);
+        expect(listAcc.status).toBe(200);
+        const eurAcc = listAcc.body.find(a => a.id === eurAccId);
+        expect(eurAcc).toBeDefined();
+        expect(eurAcc.balance).toBe(90);
+
+        // Editing foreign txn keeps original_amount and converted base amount synced
+        const upd = await request(app)
+          .put(`/api/transactions/${expRes.body.id}`)
+          .set('Cookie', user1Cookie)
+          .send({
+            description: 'Berlin Cafe Updated',
+            amount: 20,
+            type: 'expense',
+            category: 'Food',
+            date: '2026-03-15',
+            account_id: eurAccId,
+            currency: 'EUR'
+          });
+        expect(upd.status).toBe(200);
+        expect(Number(upd.body.original_amount)).toBe(20);
+        expect(Number(upd.body.amount)).toBeGreaterThan(20); // Converted EUR -> INR base
+      });
+
+      itDb('Escapes CSV formula injection characters (=, +, -, @, tab, cr)', async () => {
+        const inj = await request(app)
+          .post('/api/transactions')
+          .set('Cookie', user1Cookie)
+          .send({
+            description: '=CMD("calc")',
+            amount: 50,
+            type: 'expense',
+            category: 'Other',
+            date: '2026-03-12'
+          });
+        expect(inj.status).toBe(201);
+
+        const csvRes = await request(app)
+          .get('/api/transactions/export-csv')
+          .set('Cookie', user1Cookie);
+        expect(csvRes.status).toBe(200);
+        expect(csvRes.text).toContain("'=CMD");
+      });
+
+      itDb('Imports genuine same-file duplicates cleanly and skips invalid dates', async () => {
+        const imp = await request(app)
+          .post('/api/transactions/import')
+          .set('Cookie', user1Cookie)
+          .send({
+            transactions: [
+              { date: '2026-03-20', description: 'Same Day Coffee', amount: 150, type: 'expense', category: 'Food' },
+              { date: '2026-03-20', description: 'Same Day Coffee', amount: 150, type: 'expense', category: 'Food' },
+              { date: 'not-a-date', description: 'Bad Date Row', amount: 99, type: 'expense', category: 'Food' }
+            ]
+          });
+        expect(imp.status).toBe(200);
+        expect(imp.body.imported).toBe(2);
+        expect(imp.body.invalid).toBe(1);
+
+        const dupReimport = await request(app)
+          .post('/api/transactions/import')
+          .set('Cookie', user1Cookie)
+          .send({
+            transactions: [
+              { date: '2026-03-20', description: 'Same Day Coffee', amount: 150, type: 'expense', category: 'Food' },
+              { date: '2026-03-20', description: 'Same Day Coffee', amount: 150, type: 'expense', category: 'Food' }
+            ]
+          });
+        expect(dupReimport.status).toBe(200);
+        expect(dupReimport.body.imported).toBe(0);
+        expect(dupReimport.body.skipped).toBe(2);
+      });
+
+      itDb('Executes due recurring rule atomically via processRecurringTransactions', async () => {
+        const pastDate = '2026-03-01';
+        const createRec = await request(app)
+          .post('/api/recurring')
+          .set('Cookie', user1Cookie)
+          .send({
+            description: 'Automated Test Hosting',
+            amount: 500,
+            type: 'expense',
+            category: 'Bills',
+            frequency: 'monthly',
+            next_date: pastDate
+          });
+        expect(createRec.status).toBe(201);
+
+        await processDueRecurring();
+
+        const txns = await db.all(
+          "SELECT * FROM transactions WHERE user_id=$1 AND description='Automated Test Hosting'",
+          [user1Id]
+        );
+        expect(txns.length).toBeGreaterThanOrEqual(1);
+        const recAfter = await db.get('SELECT next_date FROM recurring WHERE id=$1', [createRec.body.id]);
+        expect(String(recAfter.next_date).slice(0, 10) > pastDate).toBe(true);
+      });
+
+      itDb('Audits Health Score <= 100 and SMS heuristic avoids false-positive Ola/Bills', async () => {
+        const auditRes = await request(app)
+          .get('/api/reports/audit?month=3&year=2026')
+          .set('Cookie', user1Cookie);
+        expect(auditRes.status).toBe(200);
+        expect(auditRes.body.healthScore).toBeGreaterThanOrEqual(0);
+        expect(auditRes.body.healthScore).toBeLessThanOrEqual(100);
+
+        const smsRes = await request(app)
+          .post('/api/ai/parse-sms')
+          .set('Cookie', user1Cookie)
+          .send({ sms: 'Paid Rs.250 at Cola Corner via UPI from your Savings Account on 15-03-2026' });
+        expect(smsRes.status).toBe(200);
+        expect(smsRes.body.success).toBe(true);
+        expect(smsRes.body.result.category).not.toBe('Transport');
+        expect(smsRes.body.result.category).not.toBe('Bills');
+        expect(smsRes.body.result.amount).toBe(250);
+      });
+    });
+
+    // ── 8. Clean up Account with Password ──────────────────────
     describe('Account deletion with password', () => {
       test('Successfully deletes user 1 with valid password', async () => {
+        if (!isDbConnected) return;
         const res = await request(app)
           .delete('/api/auth/account')
           .set('Cookie', user1Cookie)

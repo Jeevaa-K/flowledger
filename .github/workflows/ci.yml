@@ -2,9 +2,12 @@ name: CI
 
 on:
   push:
-    branches: [main, master, '**']
+    branches: [main, master]
   pull_request:
     branches: [main, master]
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -30,16 +33,19 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 18
+      - name: Setup Node.js 20
         uses: actions/setup-node@v4
         with:
-          node-version: 18
+          node-version: 20
           cache: 'npm'
           cache-dependency-path: backend/package-lock.json
 
       - name: Install dependencies
         working-directory: backend
         run: npm ci
+
+      - name: Check frontend JS syntax
+        run: node -e "const fs=require('fs'),path=require('path'),cp=require('child_process');function walk(d){for(const e of fs.readdirSync(d,{withFileTypes:true})){const p=path.join(d,e.name);if(e.isDirectory())walk(p);else if(p.endsWith('.js')&&!p.endsWith('.min.js'))cp.execFileSync(process.execPath,['--check',p],{stdio:'inherit'});}}walk('frontend/js');"
 
       - name: Run Jest test suite (Unit & Real Postgres Integration)
         working-directory: backend
