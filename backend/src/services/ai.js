@@ -69,10 +69,28 @@ if (groq && process.env.NODE_ENV !== 'test') {
 
 async function createGroqCompletion(params) {
   if (!groq) throw new Error('Groq AI is not configured');
-  const preferredModel = params.model || PRIMARY_MODEL;
+  const { disableReasoning = true, ...restParams } = params || {};
+  const preferredModel = restParams.model || PRIMARY_MODEL;
   const modelsToTry = preferredModel
     ? Array.from(new Set([preferredModel, ...GROQ_MODELS]))
     : GROQ_MODELS;
+
+  const buildPayloadForModel = (model, includeReasoningParams = true) => {
+    const payload = { ...restParams, model };
+    if (!includeReasoningParams) {
+      delete payload.reasoning_effort;
+      delete payload.reasoning_format;
+      return payload;
+    }
+    if (payload.reasoning_effort === undefined) {
+      if (model.startsWith('qwen/')) {
+        payload.reasoning_effort = disableReasoning ? 'none' : 'low';
+      } else if (model.startsWith('openai/gpt-oss')) {
+        payload.reasoning_effort = 'low';
+      }
+    }
+    return payload;
+  };
 
   let lastErr = null;
   for (let i = 0; i < modelsToTry.length; i++) {
@@ -81,10 +99,17 @@ async function createGroqCompletion(params) {
       if (i > 0) {
         console.warn(`Attempting fallback Groq model '${model}' (primary '${preferredModel}' failed: ${lastErr?.message || 'unavailable'})...`);
       }
-      const completion = await groq.chat.completions.create({
-        ...params,
-        model
-      });
+      let completion;
+      try {
+        completion = await groq.chat.completions.create(buildPayloadForModel(model, true));
+      } catch (innerErr) {
+        const msg = String(innerErr?.message || '');
+        if (innerErr?.status === 400 && /reasoning_effort|reasoning_format/i.test(msg)) {
+          completion = await groq.chat.completions.create(buildPayloadForModel(model, false));
+        } else {
+          throw innerErr;
+        }
+      }
       if (i > 0) {
         console.warn(`Warning: AI request completed using fallback model '${model}' instead of preferred model '${preferredModel}'`);
       }
@@ -158,7 +183,7 @@ const isLangfuseConfigured =
 
 if (
   isLangfuseConfigured &&
-  process.env.LANGFUSE_ENABLED !== 'false' &&
+  process.env.LANGFUSE_ENABLED === 'true' &&
   process.env.NODE_ENV !== 'test'
 ) {
   const { LangfuseClient } = require('./langfuse');

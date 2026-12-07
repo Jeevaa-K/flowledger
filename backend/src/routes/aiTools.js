@@ -65,6 +65,39 @@ function extractPlausibleAmount(text) {
   return Math.max(...allNums);
 }
 
+function extractSmsAccountId(text, accounts) {
+  if (!text || !Array.isArray(accounts) || !accounts.length) return null;
+  const acctDigitsMatch = text.match(/(?:a\/c|acct|account|card)\s*(?:no\.?|number|ending(?:\s+in)?|#)?\s*[:\-]?\s*[xX*]*\d*(\d{3,4})\b|(?:xx|\*{2,}|ending(?:\s+in)?)\s*(\d{3,4})\b/i);
+  const digits = acctDigitsMatch ? (acctDigitsMatch[1] || acctDigitsMatch[2]) : null;
+
+  for (const acc of accounts) {
+    const accLower = String(acc.name || '').toLowerCase();
+    if (digits && accLower.includes(digits)) return acc.id;
+    if (/\bhdfc\b/i.test(text) && accLower.includes('hdfc')) return acc.id;
+    if (/\bsbi\b/i.test(text) && accLower.includes('sbi')) return acc.id;
+    if (/\bicici\b/i.test(text) && accLower.includes('icici')) return acc.id;
+    if (/\baxis\b/i.test(text) && accLower.includes('axis')) return acc.id;
+    if (/\bkotak\b/i.test(text) && accLower.includes('kotak')) return acc.id;
+  }
+  return null;
+}
+
+function extractSmsReferenceNo(text) {
+  if (!text) return null;
+  const refMatch = text.match(/(?:ref(?:\s*no\.?)?|utr(?:\s*no\.?)?|txn(?:\s*id)?|rrn|upi\s*ref)[.:\s#-]+([a-zA-Z0-9]{4,})/i);
+  if (refMatch && refMatch[1]) return refMatch[1];
+  const upiPathRef = text.match(/\bUPI\/(\d{6,20})\b/i);
+  return upiPathRef ? upiPathRef[1] : null;
+}
+
+function extractSmsBalance(text) {
+  if (!text) return null;
+  const balMatch = text.match(/(?:avl|avail(?:able)?|tot(?:al)?)\s+bal(?:ance)?\s*[:.-]?\s*(?:rs\.?|inr|₹|\$|€|£)?\s*([\d,]+(?:\.\d{1,2})?)/i);
+  if (!balMatch || !balMatch[1]) return null;
+  const val = parseFloat(balMatch[1].replace(/,/g, ''));
+  return Number.isFinite(val) ? val : null;
+}
+
 // ── AI Natural Language Quick Add ─────────────────────────────
 router.post('/ai/parse-text', auth, aiLimiter, async (req, res) => {
   const { text } = req.body;
@@ -121,8 +154,9 @@ Example output:
         { role: 'user', content: `<user_input>${redactSensitiveText(text)}</user_input>` }
       ],
       response_format: { type: 'json_object' },
-      max_tokens: 300,
-      temperature: 0.1
+      max_tokens: 1000,
+      temperature: 0.1,
+      disableReasoning: true
     });
 
     const parsed = JSON.parse(cleanLLMOutput(completion.choices[0]?.message?.content || '{}'));
@@ -233,8 +267,9 @@ STRICT RULES:
             { role: 'user', content: `<sms_text>${redactSensitiveText(text)}</sms_text>` }
           ],
           response_format: { type: 'json_object' },
-          max_tokens: 380,
-          temperature: 0.1
+          max_tokens: 1000,
+          temperature: 0.1,
+          disableReasoning: true
         });
 
         parsedResult = JSON.parse(cleanLLMOutput(completion.choices[0]?.message?.content || '{}'));
@@ -242,6 +277,12 @@ STRICT RULES:
         console.warn('Groq SMS parse error, falling back to heuristics:', llmErr.message);
       }
     }
+
+    // Extract unredacted identifiers locally on-server so redaction before LLM
+    // never drops UTR/reference numbers or account last-digit matches.
+    const localMatchedAccountId = extractSmsAccountId(text, accounts);
+    const localReferenceNo = extractSmsReferenceNo(text);
+    const localBalance = extractSmsBalance(text);
 
     // Heuristic fallback if LLM returned incomplete/empty result, failed, or AI is off/unconsented
     if (!parsedResult || !isValidAmount(parsedResult.amount)) {
@@ -285,21 +326,6 @@ STRICT RULES:
         else merchant = isCredit ? 'Credit Received' : 'Bank Payment';
       }
 
-      // Account matching by last 3-4 digits or bank name
-      let matchedAccountId = null;
-      const acctDigitsMatch = text.match(/(?:a\/c|acct|card|ending(?:\s+in)?|xx|\*+)\s*(?:no\.?)?\s*(\d{3,4})/i);
-      const digits = acctDigitsMatch ? acctDigitsMatch[1] : null;
-
-      for (const acc of accounts) {
-        const accLower = acc.name.toLowerCase();
-        if (digits && accLower.includes(digits)) { matchedAccountId = acc.id; break; }
-        if (/\bhdfc\b/i.test(text) && accLower.includes('hdfc')) { matchedAccountId = acc.id; break; }
-        if (/\bsbi\b/i.test(text) && accLower.includes('sbi')) { matchedAccountId = acc.id; break; }
-        if (/\bicici\b/i.test(text) && accLower.includes('icici')) { matchedAccountId = acc.id; break; }
-        if (/\baxis\b/i.test(text) && accLower.includes('axis')) { matchedAccountId = acc.id; break; }
-        if (/\bkotak\b/i.test(text) && accLower.includes('kotak')) { matchedAccountId = acc.id; break; }
-      }
-
       // Category detection using strict word boundaries so "Cola Corner" != "ola" and "via UPI" != "vi"
       let category = isCredit ? 'Salary' : 'Other';
       const low = (merchant + ' ' + text).toLowerCase();
@@ -310,19 +336,16 @@ STRICT RULES:
       else if (/\b(netflix|spotify|hotstar|prime|movie|cinema|bookmyshow|game|entertainment)\b/i.test(low)) category = 'Entertainment';
       else if (/\b(hospital|pharmacy|doctor|apollo|medplus|pharmeasy|clinic|health|medical)\b/i.test(low)) category = 'Health';
 
-      const refMatch = text.match(/(?:ref(?:\s+no)?|utr|txn(?:\s+id)?)[.:\s]+([a-zA-Z0-9]+)/i);
-      const balMatch = text.match(/(?:avl|avail(?:able)?|tot(?:al)?)\s+bal(?:ance)?\s*[:.-]?\s*(?:rs\.?|inr|₹)?\s*([\d,]+(?:\.\d{1,2})?)/i);
-
       parsedResult = {
         amount: detectedAmt,
         type,
         merchant,
         description: merchant,
         category,
-        account_id: matchedAccountId,
+        account_id: localMatchedAccountId,
         date: extractSmsDate(text, today),
-        reference_no: refMatch ? refMatch[1] : null,
-        balance: balMatch ? parseFloat(balMatch[1].replace(/,/g, '')) : null,
+        reference_no: localReferenceNo,
+        balance: localBalance,
         tags: ['bank-sms', type === 'income' ? 'income' : 'expense']
       };
     }
@@ -341,7 +364,12 @@ STRICT RULES:
     parsedResult.description = String(parsedResult.description || parsedResult.merchant || 'Bank Transaction').trim().slice(0, 500);
     parsedResult.category = normalizeCategory(parsedResult.category, validCats);
     parsedResult.date = isValidIsoDate(parsedResult.date) ? parsedResult.date : extractSmsDate(text, today);
-    parsedResult.account_id = (parsedAccId && validAccIds.has(parsedAccId)) ? parsedAccId : null;
+    parsedResult.account_id = (parsedAccId && validAccIds.has(parsedAccId)) ? parsedAccId : localMatchedAccountId;
+    const rawRef = parsedResult.reference_no ? String(parsedResult.reference_no).trim() : '';
+    parsedResult.reference_no = (rawRef && !/\[REDACTED/i.test(rawRef)) ? rawRef : localReferenceNo;
+    if (parsedResult.balance === null || parsedResult.balance === undefined || /\[REDACTED/i.test(String(parsedResult.balance))) {
+      parsedResult.balance = localBalance;
+    }
     parsedResult.tags = sanitizeTags(Array.isArray(parsedResult.tags) ? parsedResult.tags : ['bank-sms']);
 
     res.json({ success: true, result: parsedResult });
@@ -408,8 +436,9 @@ Return ONLY a valid JSON object with the following fields:
           }
         ],
         response_format: { type: 'json_object' },
-        max_tokens: 1500,
-        temperature: 0.1
+        max_tokens: 2000,
+        temperature: 0.1,
+        disableReasoning: true
       });
       const content = cleanLLMOutput(completion.choices[0]?.message?.content || '');
       if (content) jsonResult = JSON.parse(content);

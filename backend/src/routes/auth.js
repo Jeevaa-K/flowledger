@@ -26,6 +26,8 @@ async function seedDemoData(userId, timezone = 'Asia/Kolkata') {
     const ym = `${y}-${String(m).padStart(2, '0')}`;
     const prevDate = new Date(Date.UTC(y, m - 2, 1));
     const prevYm = `${prevDate.getUTCFullYear()}-${String(prevDate.getUTCMonth() + 1).padStart(2, '0')}`;
+    const nextDate = new Date(Date.UTC(y, m, 1));
+    const nextYm = `${nextDate.getUTCFullYear()}-${String(nextDate.getUTCMonth() + 1).padStart(2, '0')}`;
 
     await withTransaction(async (client) => {
       const existingAccs = await client.query('SELECT id FROM accounts WHERE user_id=$1 ORDER BY id ASC', [userId]);
@@ -83,7 +85,7 @@ async function seedDemoData(userId, timezone = 'Asia/Kolkata') {
          VALUES ($1, 'Apartment Rent', 22000, 'expense', 'Bills', 'monthly', $2, $3, 'INR', 22000, 'INR', 1),
                 ($1, 'Netflix Premium', 649, 'expense', 'Entertainment', 'monthly', $4, $3, 'INR', 649, 'INR', 1),
                 ($1, 'Monthly Tech Salary', 85000, 'income', 'Salary', 'monthly', $2, $3, 'INR', 85000, 'INR', 1)`,
-        [userId, `${y}-${String(m === 12 ? 1 : m + 1).padStart(2, '0')}-01`, mainAccId, `${y}-${String(m === 12 ? 1 : m + 1).padStart(2, '0')}-07`]
+        [userId, `${nextYm}-01`, mainAccId, `${nextYm}-07`]
       );
     });
   } catch (err) {
@@ -105,16 +107,21 @@ router.post('/auth/register', registerLimiter, async (req, res) => {
     return res.status(400).json({ error: 'Password must be 8–72 characters, not a common weak password, and include a letter and a number' });
   }
 
+  const normalizedEmail = email.toLowerCase().trim();
+  if (normalizedEmail === DEMO_EMAIL) {
+    return res.status(403).json({ error: 'This email address is reserved for the demo account' });
+  }
+
   try {
     // Check existing (unit tests mock this to return { id: 1 } for duplicate email test)
-    const existing = await db.get('SELECT id FROM users WHERE LOWER(email) = LOWER($1)', [email.toLowerCase().trim()]);
+    const existing = await db.get('SELECT id FROM users WHERE LOWER(email) = LOWER($1)', [normalizedEmail]);
     if (existing) return res.status(409).json({ error: 'Email already registered' });
 
     const hash = await bcrypt.hash(password, 10);
     // Direct INSERT with UNIQUE constraint on lower(email) prevents race-condition duplicates
     const user = await db.get(
       'INSERT INTO users (name, email, password, token_version) VALUES ($1, $2, $3, 1) RETURNING id, name, email, currency, theme, ai_consent, token_version',
-      [name.trim(), email.toLowerCase().trim(), hash]
+      [name.trim(), normalizedEmail, hash]
     );
 
     // Every user starts with one default account so the account picker is never empty
@@ -155,7 +162,7 @@ router.post('/auth/demo', demoLimiter, async (req, res) => {
     return res.status(500).json({ error: 'DEMO_PASSWORD environment variable is not configured' });
   }
   try {
-    let user = await db.get('SELECT * FROM users WHERE email=$1', [demoEmail]);
+    let user = await db.get('SELECT * FROM users WHERE LOWER(email)=LOWER($1)', [demoEmail]);
     let shouldSeed = false;
     if (!user) {
       const hash = await bcrypt.hash(demoPassword, 10);
@@ -209,14 +216,6 @@ router.put('/auth/profile', auth, async (req, res) => {
     return res.status(400).json({ error: 'ai_consent must be a boolean' });
   }
   try {
-    const existing = await db.get('SELECT currency FROM users WHERE id=$1', [req.user.id]);
-    const oldCurr = existing?.currency || '₹';
-    const newCurr = currency || oldCurr;
-
-    const fromCode = normalizeCurrency(oldCurr).code;
-    const toCode = normalizeCurrency(newCurr).code;
-    const needsConversion = Boolean(currency && fromCode !== toCode);
-
     const profileUpdateParams = [
       name ? name.trim() : null,
       currency || null,
@@ -233,24 +232,52 @@ router.put('/auth/profile', auth, async (req, res) => {
          ai_consent = COALESCE($5, ai_consent)
        WHERE id=$6`;
 
-    // When changing base currency: atomically convert transactions, accounts,
-    // budgets, goals, recurring rules, group expenses/splits, and user profile.
-    if (needsConversion) {
-      const txns = (await db.all('SELECT id, amount, original_amount, original_currency FROM transactions WHERE user_id=$1', [req.user.id])) || [];
-      const accs = (await db.all('SELECT id, starting_balance, currency FROM accounts WHERE user_id=$1', [req.user.id])) || [];
-      const budgets = (await db.all('SELECT id, monthly_limit FROM budgets WHERE user_id=$1', [req.user.id])) || [];
-      const goals = (await db.all('SELECT id, target, saved FROM goals WHERE user_id=$1', [req.user.id])) || [];
-      const recurringRules = (await db.all('SELECT id, amount, original_amount, original_currency, currency FROM recurring WHERE user_id=$1', [req.user.id])) || [];
-      const groupExpenses = (await db.all(
-        `SELECT ge.id, ge.amount FROM group_expenses ge JOIN groups g ON ge.group_id = g.id WHERE g.user_id=$1`,
-        [req.user.id]
-      )) || [];
-      const groupSplits = (await db.all(
-        `SELECT gs.id, gs.split_amount FROM group_splits gs JOIN group_expenses ge ON gs.expense_id = ge.id JOIN groups g ON ge.group_id = g.id WHERE g.user_id=$1`,
-        [req.user.id]
-      )) || [];
+    // Read user currency and all convertible records INSIDE the transaction with
+    // row-level lock on the user so concurrent edits cannot be overwritten, and
+    // convert from stored original amounts/currencies for lossless round-trips.
+    await withTransaction(async (client) => {
+      const existingRes = await client.query('SELECT currency FROM users WHERE id=$1 FOR UPDATE', [req.user.id]);
+      const existing = existingRes.rows?.[0];
+      const oldCurr = existing?.currency || '₹';
+      const newCurr = currency || oldCurr;
 
-      await withTransaction(async (client) => {
+      const fromCode = normalizeCurrency(oldCurr).code;
+      const toCode = normalizeCurrency(newCurr).code;
+      const needsConversion = Boolean(currency && fromCode !== toCode);
+
+      if (needsConversion) {
+        const txns = (await client.query(
+          'SELECT id, amount, original_amount, original_currency FROM transactions WHERE user_id=$1 FOR UPDATE',
+          [req.user.id]
+        )).rows || [];
+        const accs = (await client.query(
+          'SELECT id, starting_balance, currency, original_starting_balance, original_currency FROM accounts WHERE user_id=$1 FOR UPDATE',
+          [req.user.id]
+        )).rows || [];
+        const budgets = (await client.query(
+          'SELECT id, monthly_limit, original_limit, original_currency FROM budgets WHERE user_id=$1 FOR UPDATE',
+          [req.user.id]
+        )).rows || [];
+        const goals = (await client.query(
+          'SELECT id, target, saved, original_target, original_saved, original_currency FROM goals WHERE user_id=$1 FOR UPDATE',
+          [req.user.id]
+        )).rows || [];
+        const recurringRules = (await client.query(
+          'SELECT id, amount, original_amount, original_currency, currency FROM recurring WHERE user_id=$1 FOR UPDATE',
+          [req.user.id]
+        )).rows || [];
+        const groupExpenses = (await client.query(
+          `SELECT ge.id, ge.amount, ge.original_amount, ge.original_currency
+           FROM group_expenses ge JOIN groups g ON ge.group_id = g.id WHERE g.user_id=$1 FOR UPDATE OF ge`,
+          [req.user.id]
+        )).rows || [];
+        const groupSplits = (await client.query(
+          `SELECT gs.id, gs.expense_id, gs.split_amount, gs.original_split_amount, gs.original_currency
+           FROM group_splits gs JOIN group_expenses ge ON gs.expense_id = ge.id JOIN groups g ON ge.group_id = g.id
+           WHERE g.user_id=$1 ORDER BY gs.id ASC FOR UPDATE OF gs`,
+          [req.user.id]
+        )).rows || [];
+
         for (const t of txns) {
           const origAmt = (t.original_amount !== null && t.original_amount !== undefined)
             ? parseFloat(t.original_amount)
@@ -265,18 +292,42 @@ router.put('/auth/profile', auth, async (req, res) => {
         for (const a of accs) {
           const accCode = a.currency ? normalizeCurrency(a.currency).code : fromCode;
           if (!a.currency || accCode === fromCode) {
-            const conv = convertCurrency(parseFloat(a.starting_balance), fromCode, toCode);
-            await client.query('UPDATE accounts SET starting_balance=$1, currency=$2 WHERE id=$3', [conv.converted, toCode, a.id]);
+            const origBal = (a.original_starting_balance !== null && a.original_starting_balance !== undefined)
+              ? parseFloat(a.original_starting_balance)
+              : parseFloat(a.starting_balance);
+            const origCurr = a.original_currency ? normalizeCurrency(a.original_currency).code : fromCode;
+            const conv = convertCurrency(origBal, origCurr, toCode);
+            await client.query(
+              'UPDATE accounts SET starting_balance=$1, currency=$2, original_starting_balance=$3, original_currency=$4 WHERE id=$5',
+              [conv.converted, toCode, origBal, origCurr, a.id]
+            );
           }
         }
         for (const b of budgets) {
-          const conv = convertCurrency(parseFloat(b.monthly_limit), fromCode, toCode);
-          await client.query('UPDATE budgets SET monthly_limit=$1 WHERE id=$2', [conv.converted, b.id]);
+          const origLimit = (b.original_limit !== null && b.original_limit !== undefined)
+            ? parseFloat(b.original_limit)
+            : parseFloat(b.monthly_limit);
+          const origCurr = b.original_currency ? normalizeCurrency(b.original_currency).code : fromCode;
+          const conv = convertCurrency(origLimit, origCurr, toCode);
+          await client.query(
+            'UPDATE budgets SET monthly_limit=$1, original_limit=$2, original_currency=$3 WHERE id=$4',
+            [conv.converted, origLimit, origCurr, b.id]
+          );
         }
         for (const g of goals) {
-          const convT = convertCurrency(parseFloat(g.target), fromCode, toCode);
-          const convS = convertCurrency(parseFloat(g.saved), fromCode, toCode);
-          await client.query('UPDATE goals SET target=$1, saved=$2 WHERE id=$3', [convT.converted, convS.converted, g.id]);
+          const origTarget = (g.original_target !== null && g.original_target !== undefined)
+            ? parseFloat(g.original_target)
+            : parseFloat(g.target);
+          const origSaved = (g.original_saved !== null && g.original_saved !== undefined)
+            ? parseFloat(g.original_saved)
+            : parseFloat(g.saved);
+          const origCurr = g.original_currency ? normalizeCurrency(g.original_currency).code : fromCode;
+          const convT = convertCurrency(origTarget, origCurr, toCode);
+          const convS = convertCurrency(origSaved, origCurr, toCode);
+          await client.query(
+            'UPDATE goals SET target=$1, saved=$2, original_target=$3, original_saved=$4, original_currency=$5 WHERE id=$6',
+            [convT.converted, convS.converted, origTarget, origSaved, origCurr, g.id]
+          );
         }
         for (const r of recurringRules) {
           const origAmt = (r.original_amount !== null && r.original_amount !== undefined)
@@ -291,19 +342,79 @@ router.put('/auth/profile', auth, async (req, res) => {
             [conv.converted, conv.rate, origAmt, origCurr, origCurr, r.id]
           );
         }
-        for (const ge of groupExpenses) {
-          const conv = convertCurrency(parseFloat(ge.amount), fromCode, toCode);
-          await client.query('UPDATE group_expenses SET amount=$1 WHERE id=$2', [conv.converted, ge.id]);
-        }
+
+        const splitsByExpense = new Map();
         for (const gs of groupSplits) {
-          const conv = convertCurrency(parseFloat(gs.split_amount), fromCode, toCode);
-          await client.query('UPDATE group_splits SET split_amount=$1 WHERE id=$2', [conv.converted, gs.id]);
+          if (!splitsByExpense.has(gs.expense_id)) splitsByExpense.set(gs.expense_id, []);
+          splitsByExpense.get(gs.expense_id).push(gs);
         }
-        await client.query(profileUpdateSql, profileUpdateParams);
-      });
-    } else {
-      await db.run(profileUpdateSql, profileUpdateParams);
-    }
+
+        for (const ge of groupExpenses) {
+          const origExpAmt = (ge.original_amount !== null && ge.original_amount !== undefined)
+            ? parseFloat(ge.original_amount)
+            : parseFloat(ge.amount);
+          const origExpCurr = ge.original_currency ? normalizeCurrency(ge.original_currency).code : fromCode;
+          const convExp = convertCurrency(origExpAmt, origExpCurr, toCode);
+          await client.query(
+            'UPDATE group_expenses SET amount=$1, original_amount=$2, original_currency=$3 WHERE id=$4',
+            [convExp.converted, origExpAmt, origExpCurr, ge.id]
+          );
+
+          const expSplits = splitsByExpense.get(ge.id) || [];
+          if (!expSplits.length) continue;
+
+          if (origExpCurr === toCode) {
+            for (const gs of expSplits) {
+              const origSplitAmt = (gs.original_split_amount !== null && gs.original_split_amount !== undefined)
+                ? parseFloat(gs.original_split_amount)
+                : parseFloat(gs.split_amount);
+              const origSplitCurr = gs.original_currency ? normalizeCurrency(gs.original_currency).code : origExpCurr;
+              await client.query(
+                'UPDATE group_splits SET split_amount=$1, original_split_amount=$2, original_currency=$3 WHERE id=$4',
+                [origSplitAmt, origSplitAmt, origSplitCurr, gs.id]
+              );
+            }
+          } else {
+            // Largest-remainder apportionment in integer cents guarantees the
+            // converted splits always sum exactly to the converted expense total.
+            const targetCents = Math.round(convExp.converted * 100);
+            const parts = expSplits.map((gs) => {
+              const origSplitAmt = (gs.original_split_amount !== null && gs.original_split_amount !== undefined)
+                ? parseFloat(gs.original_split_amount)
+                : parseFloat(gs.split_amount);
+              const origSplitCurr = gs.original_currency ? normalizeCurrency(gs.original_currency).code : origExpCurr;
+              const exactCents = origSplitAmt * convExp.rate * 100;
+              const floorCents = Math.floor(exactCents);
+              return { gs, origSplitAmt, origSplitCurr, floorCents, rem: exactCents - floorCents };
+            });
+            let diff = targetCents - parts.reduce((s, p) => s + p.floorCents, 0);
+            if (diff > 0) {
+              const order = [...parts].sort((a, b) => b.rem - a.rem);
+              for (let k = 0; k < diff; k++) {
+                order[k % order.length].floorCents += 1;
+              }
+            } else if (diff < 0) {
+              const order = [...parts].sort((a, b) => a.rem - b.rem);
+              let remToSubtract = -diff;
+              for (let k = 0; k < order.length && remToSubtract > 0; k++) {
+                if (order[k].floorCents > 0) {
+                  order[k].floorCents -= 1;
+                  remToSubtract--;
+                }
+              }
+            }
+            for (const p of parts) {
+              await client.query(
+                'UPDATE group_splits SET split_amount=$1, original_split_amount=$2, original_currency=$3 WHERE id=$4',
+                [p.floorCents / 100, p.origSplitAmt, p.origSplitCurr, p.gs.id]
+              );
+            }
+          }
+        }
+      }
+
+      await client.query(profileUpdateSql, profileUpdateParams);
+    });
 
     res.json({ success: true });
   } catch (e) { safeError(res, e, 'Update profile'); }
@@ -343,13 +454,22 @@ router.post('/auth/forgot', forgotLimiter, async (req, res) => {
     return res.status(400).json({ error: 'Valid email required' });
   }
 
+  const normalizedEmail = email.toLowerCase().trim();
+  const equalizeLatency = async () => {
+    if (process.env.NODE_ENV !== 'test') {
+      const elapsed = Date.now() - startedAt;
+      if (elapsed < 200) await new Promise(r => setTimeout(r, 200 - elapsed));
+    }
+  };
+
   // Demo user cannot be reset via forgot-password flow
-  if (email.toLowerCase().trim() === DEMO_EMAIL) {
+  if (normalizedEmail === DEMO_EMAIL) {
+    await equalizeLatency();
     return res.json({ message: 'If this email is registered, password reset instructions have been sent.' });
   }
 
   try {
-    const user = await db.get('SELECT id FROM users WHERE LOWER(email)=LOWER($1)', [email.toLowerCase().trim()]);
+    const user = await db.get('SELECT id FROM users WHERE LOWER(email)=LOWER($1)', [normalizedEmail]);
     if (user) {
       const rawToken = crypto.randomBytes(32).toString('hex');
       const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
@@ -362,16 +482,15 @@ router.post('/auth/forgot', forgotLimiter, async (req, res) => {
         [user.id, tokenHash, expiresAt]
       );
 
-      // Always build reset URL from configured APP_URL (never trust Origin/Host headers)
+      // Always build reset URL from configured APP_URL (never trust Origin/Host headers).
+      // Dispatch asynchronously so external email API latency cannot leak whether the email exists.
       const resetUrl = `${APP_URL}/?reset=${rawToken}`;
-      await sendPasswordResetEmail({ to: email.toLowerCase().trim(), resetUrl });
+      Promise.resolve()
+        .then(() => sendPasswordResetEmail({ to: normalizedEmail, resetUrl }))
+        .catch(err => console.error('Async password reset email error:', err.message));
     }
 
-    // Equalize response latency in non-test environments to prevent email enumeration by timing
-    if (process.env.NODE_ENV !== 'test') {
-      const elapsed = Date.now() - startedAt;
-      if (elapsed < 150) await new Promise(r => setTimeout(r, 150 - elapsed));
-    }
+    await equalizeLatency();
 
     // Always return uniform message to prevent user enumeration
     res.json({ message: 'If this email is registered, password reset instructions have been sent.' });
@@ -447,4 +566,5 @@ router.delete('/auth/account', auth, credentialLimiter, async (req, res) => {
   }
 });
 
+router.seedDemoData = seedDemoData;
 module.exports = router;

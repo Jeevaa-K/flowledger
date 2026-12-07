@@ -32,6 +32,24 @@ async function resolveAccId(accountId, userId) {
   return account.id;
 }
 
+function extractReplyFromPartialJson(raw) {
+  if (!raw || typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('{')) return trimmed;
+  const m = trimmed.match(/"reply"\s*:\s*"((?:\\.|[^"\\])*)/);
+  if (m && m[1] !== undefined) {
+    try {
+      return JSON.parse(`"${m[1]}"`);
+    } catch {
+      return m[1]
+        .replace(/\\n/g, '\n')
+        .replace(/\\"/g, '"')
+        .replace(/\\\\/g, '\\');
+    }
+  }
+  return '';
+}
+
 // ── AI Chat ───────────────────────────────────────────────────
 router.post('/ai/chat', auth, aiLimiter, async (req, res) => {
   const { message } = req.body;
@@ -266,10 +284,16 @@ STRICT OPERATIONAL RULES:
     }));
     const redactedMessage = redactSensitiveText(message);
 
+    const chatMaxTokens = activeModel === 'deepseek' ? 2500 : activeModel === 'fast' ? 800 : 1500;
+    const disableReasoning = activeModel !== 'deepseek';
+
     let trace = null, generation = null;
     if (langfuse) {
+      const redactedSystemPrompt = redactSensitiveText(
+        systemPrompt.replace(/<user_financial_data>[\s\S]*?<\/user_financial_data>/g, '<user_financial_data>[REDACTED]</user_financial_data>')
+      );
       trace = langfuse.trace({ name: 'nova-chat', input: redactedMessage, userId: String(req.user.id), sessionId });
-      generation = trace.generation({ name: `groq-${activeModel}`, model: groqModelChoice, input: [{ role: 'system', content: systemPrompt }, ...redactedHistory], modelParameters: { max_tokens: 600, temperature: 0.3 } });
+      generation = trace.generation({ name: `groq-${activeModel}`, model: groqModelChoice, input: [{ role: 'system', content: redactedSystemPrompt }, ...redactedHistory], modelParameters: { max_tokens: chatMaxTokens, temperature: 0.3 } });
     }
 
     const start = Date.now();
@@ -279,8 +303,9 @@ STRICT OPERATIONAL RULES:
         model: groqModelChoice,
         messages: [{ role: 'system', content: systemPrompt }, ...redactedHistory],
         response_format: { type: 'json_object' },
-        max_tokens: 600,
-        temperature: 0.3
+        max_tokens: chatMaxTokens,
+        temperature: 0.3,
+        disableReasoning
       });
       rawOutput = cleanLLMOutput(completion.choices[0]?.message?.content || '');
       if (generation) generation.end({ output: rawOutput, usage: { promptTokens: completion.usage?.prompt_tokens, completionTokens: completion.usage?.completion_tokens }, metadata: { latencyMs: Date.now() - start } });
@@ -299,7 +324,8 @@ STRICT OPERATIONAL RULES:
     try {
       parsed = JSON.parse(rawOutput);
     } catch (_) {
-      parsed = { reply: rawOutput, transaction: null };
+      const extracted = extractReplyFromPartialJson(rawOutput);
+      parsed = { reply: extracted || 'Response was cut off. Please ask again for full details.', transaction: null };
     }
 
     let reply = (parsed && parsed.reply) ? parsed.reply : (rawOutput || 'No response generated.');
@@ -407,7 +433,13 @@ router.delete('/ai/sessions/:id', auth, async (req, res) => {
 });
 
 router.get('/ai/history', auth, async (req, res) => {
-  try { res.json(await db.all('SELECT role,content,model,created_at FROM ai_chats WHERE user_id=$1 ORDER BY created_at ASC LIMIT 30', [req.user.id])); }
+  try {
+    const rows = await db.all(
+      'SELECT role,content,model,created_at FROM ai_chats WHERE user_id=$1 ORDER BY created_at DESC LIMIT 30',
+      [req.user.id]
+    );
+    res.json((rows || []).reverse());
+  }
   catch (e) { safeError(res, e, 'AI history'); }
 });
 

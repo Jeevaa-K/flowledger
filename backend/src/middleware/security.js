@@ -1,7 +1,8 @@
+const crypto = require('crypto');
 const helmet = require('helmet');
 const cors = require('cors');
 const rateLimit = require('express-rate-limit');
-const { allowedOrigins, isProd } = require('../config');
+const { allowedOrigins, isProd, COOKIE_NAME } = require('../config');
 
 // Scripts: same-origin files only — no inline script execution.
 // (Styles still allow 'unsafe-inline' because the UI uses style="" attributes.)
@@ -61,8 +62,8 @@ const corsMiddleware = cors((req, cb) => {
   cb(null, {
     origin: !origin || isAllowedOrigin(origin, req),
     credentials: true,
-    // Expose pagination header and native auth token header for Capacitor apps
-    exposedHeaders: ['X-Total-Count', 'X-Auth-Token']
+    // Expose pagination, export truncation, and native auth token headers
+    exposedHeaders: ['X-Total-Count', 'X-Auth-Token', 'X-Export-Truncated']
   });
 });
 
@@ -109,7 +110,20 @@ const authLimiter = loginLimiter;
 
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 300,
+  max: 1000,
+  skip: (req) => req.path === '/health',
+  keyGenerator: (req) => {
+    const cookieToken = req.cookies && req.cookies[COOKIE_NAME];
+    const authHeader = req.headers?.authorization;
+    const bearerToken = authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null;
+    const tok = cookieToken || bearerToken;
+    if (tok) {
+      const hash = crypto.createHash('sha256').update(tok).digest('hex').slice(0, 16);
+      return `sess:${hash}`;
+    }
+    return `ip:${req.ip || 'ip'}`;
+  },
+  validate: { ip: false },
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: 'Too many requests. Please slow down.' }

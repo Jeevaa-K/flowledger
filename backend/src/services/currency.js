@@ -15,6 +15,7 @@ const CURRENCIES = {
 };
 
 // Fallback reference rates (relative to 1 USD)
+const FALLBACK_RATES_AS_OF = '2025-01-15';
 const DEFAULT_RATES_USD = {
   USD: 1.0,
   INR: 84.50,
@@ -129,15 +130,32 @@ async function refreshFxRates() {
   }
 }
 
-// Scheduled daily refresh & startup loader (unref so tests/server can exit cleanly)
-if (process.env.NODE_ENV !== 'test') {
-  (async () => {
+let fxSyncStarted = false;
+let fxRetryTimer = null;
+
+/**
+ * Initializes FX rates after initDB() has created the fx_rates table.
+ * Loads cached DB rates first, refreshes from live APIs if missing/stale,
+ * schedules a short retry if live fetch failed, and starts the 24h refresh timer.
+ */
+async function initFxRates() {
+  if (process.env.NODE_ENV === 'test' || fxSyncStarted) return;
+  fxSyncStarted = true;
+
+  try {
     const hasCached = await loadCachedFxRates();
     const isStale = !lastFetchedAt || (Date.now() - new Date(lastFetchedAt).getTime() > 24 * 60 * 60 * 1000);
     if (!hasCached || isStale) {
       await refreshFxRates();
     }
-  })().catch(() => {});
+    if (!lastFetchedAt) {
+      console.warn(`FX warning: using static fallback rates (as of ${FALLBACK_RATES_AS_OF}); scheduling retry in 5 minutes.`);
+      fxRetryTimer = setTimeout(() => {
+        refreshFxRates().catch(() => {});
+      }, 5 * 60 * 1000);
+      if (fxRetryTimer.unref) fxRetryTimer.unref();
+    }
+  } catch (_) {}
 
   const dailyTimer = setInterval(() => {
     refreshFxRates().catch(() => {});
@@ -208,19 +226,22 @@ function getAllRates(baseInput = 'INR') {
     baseMeta: CURRENCIES[base],
     rates,
     lastUpdated: lastFetchedAt,
-    isFallback: !lastFetchedAt
+    isFallback: !lastFetchedAt,
+    ...(lastFetchedAt ? {} : { fallbackAsOf: FALLBACK_RATES_AS_OF })
   };
 }
 
 module.exports = {
   CURRENCIES,
   DEFAULT_RATES_USD,
+  FALLBACK_RATES_AS_OF,
   isSupportedCurrency,
   normalizeCurrency,
   getExchangeRate,
   convertCurrency,
   getAllRates,
   loadCachedFxRates,
-  refreshFxRates
+  refreshFxRates,
+  initFxRates
 };
 
