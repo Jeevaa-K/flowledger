@@ -143,7 +143,8 @@ const API = {
       throw new Error(`${r.status}: ${msg}`);
     }
     const data = await r.json();
-    const total = parseInt(r.headers.get('X-Total-Count')) || data.length;
+    const rawTotal = parseInt(r.headers.get('X-Total-Count'), 10);
+    const total = Number.isFinite(rawTotal) ? rawTotal : data.length;
     return { data, total };
   },
 
@@ -226,7 +227,7 @@ const API = {
 
   async exportCSV(queryString = '') {
     try {
-      const path = '/export/csv' + (queryString ? '?' + queryString : '');
+      const path = '/transactions/export-csv' + (queryString ? '?' + queryString : '');
       const filename = queryString ? `transactions-export-${new Date().toISOString().slice(0, 10)}.csv` : 'expenses.csv';
       const { truncated } = await this.download(path, filename);
       if (truncated && typeof UI !== 'undefined' && UI.toast) {

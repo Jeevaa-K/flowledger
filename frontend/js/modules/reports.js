@@ -7,10 +7,10 @@ export const ReportsModule = {
 
   async loadAnalytics() {
     try {
-      const [summary, txns] = await Promise.all([API.get('/summary'), API.get('/transactions?limit=500')]);
+      const summary = await API.get('/summary');
       Charts.renderLine(summary.monthlyTrend);
       UI.renderCatBreakdown(summary.byCategory || []);
-      UI.renderTopDays(txns);
+      UI.renderTopDays(summary.topDays || []);
     } catch { UI.toast('Error loading analytics', 'error'); }
   },
 

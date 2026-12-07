@@ -740,15 +740,25 @@ const UI = {
       </div>`).join('') || '<div class="empty-state">No expense data yet.</div>';
   },
 
-  renderTopDays(txns) {
+  renderTopDays(items) {
     const el = document.getElementById('topDays');
     if (!el) return;
-    const dayMap = {};
-    txns.filter(t => t.type==='expense').forEach(t => {
-      const dateStr = t.date ? (typeof t.date === 'string' ? t.date.slice(0,10) : new Date(t.date).toISOString().slice(0,10)) : '';
-      if (dateStr) dayMap[dateStr] = (dayMap[dateStr]||0) + parseFloat(t.amount);
-    });
-    const sorted = Object.entries(dayMap).sort((a,b) => b[1]-a[1]).slice(0,7);
+    const list = Array.isArray(items) ? items : [];
+    let sorted;
+    if (list.length && list[0].total !== undefined && list[0].type === undefined) {
+      sorted = list
+        .map(d => [String(d.date || '').slice(0, 10), parseFloat(d.total) || 0])
+        .filter(([date, total]) => date && total > 0)
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 7);
+    } else {
+      const dayMap = {};
+      list.filter(t => t.type==='expense').forEach(t => {
+        const dateStr = t.date ? (typeof t.date === 'string' ? t.date.slice(0,10) : new Date(t.date).toISOString().slice(0,10)) : '';
+        if (dateStr) dayMap[dateStr] = (dayMap[dateStr]||0) + parseFloat(t.amount);
+      });
+      sorted = Object.entries(dayMap).sort((a,b) => b[1]-a[1]).slice(0,7);
+    }
     const max = sorted[0]?.[1] || 1;
     el.innerHTML = sorted.map(([date,total]) => `
       <div class="cat-row">

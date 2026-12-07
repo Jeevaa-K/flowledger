@@ -102,9 +102,9 @@ export const DashboardModule = {
 
   async updateNavCount() {
     try {
-      const txns = await API.get('/transactions?limit=500');
+      const { total } = await API.getWithCount('/transactions?limit=1&page=1');
       const el = document.getElementById('txn-count');
-      if (el) el.textContent = txns.length;
+      if (el) el.textContent = total;
     } catch { }
   },
 
