@@ -1,12 +1,14 @@
 const { PORT } = require('./src/config');
 const { createApp } = require('./src/app');
 const { pool, initDB } = require('./src/db');
+const { initFxRates } = require('./src/services/currency');
 const { startRecurringJob } = require('./src/jobs/recurring');
 
 const app = createApp();
 
 initDB()
   .then(() => {
+    initFxRates().catch(err => console.warn('FX init warning:', err.message));
     startRecurringJob();
     const server = app.listen(PORT, () => {
       console.log(`\nFlowLedger running at http://localhost:${PORT}\n`);

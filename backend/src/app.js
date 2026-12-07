@@ -5,6 +5,7 @@ const { isProd } = require('./config');
 const {
   securityHeaders, corsMiddleware, originGuard, apiLimiter
 } = require('./middleware/security');
+const { compressionMiddleware } = require('./middleware/compression');
 
 function createApp() {
   const app = express();
@@ -13,6 +14,7 @@ function createApp() {
   if (isProd) app.set('trust proxy', 1);
 
   app.use(securityHeaders);
+  app.use(compressionMiddleware);
   app.use(corsMiddleware);
   app.use(originGuard);
   app.use(cookieParser());

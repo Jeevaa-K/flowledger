@@ -29,6 +29,9 @@ if (isProd && (INSECURE_JWT_DEFAULTS.has(JWT_SECRET) || /change_me/i.test(JWT_SE
 if (isProd && !process.env.RESEND_API_KEY && !process.env.SMTP_HOST) {
   console.warn('WARN: Production email provider (RESEND_API_KEY or SMTP_HOST) not configured. Password reset emails will be disabled.');
 }
+if (isProd && process.env.RESEND_API_KEY && !process.env.EMAIL_FROM) {
+  console.warn('WARN: RESEND_API_KEY is set without EMAIL_FROM; ensure flowledger.app is verified in Resend or set EMAIL_FROM to a verified sender.');
+}
 
 const appUrl = process.env.APP_URL || process.env.RENDER_EXTERNAL_URL;
 if (isProd && !appUrl) {
