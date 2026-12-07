@@ -2,6 +2,7 @@ const express = require('express');
 const { auth } = require('../middleware/auth');
 const { db } = require('../db');
 const { safeError, toDateString, isValidIsoDate, isValidAmount, parsePositiveIntId } = require('../utils');
+const { normalizeCurrency } = require('../services/currency');
 const router = express.Router();
 
 // ── Goals ─────────────────────────────────────────────────────
@@ -41,9 +42,10 @@ router.post('/goals', auth, async (req, res) => {
       return res.status(400).json({ error: 'Invalid target date (expected YYYY-MM-DD)' });
     }
 
+    const userCurrCode = normalizeCurrency(req.user?.currency || 'INR').code;
     const row = await db.get(
-      'INSERT INTO goals (user_id,name,target,saved,target_date) VALUES ($1,$2,$3,$4,$5) RETURNING *',
-      [req.user.id, name.trim(), targetNum, savedVal, date || null]
+      'INSERT INTO goals (user_id,name,target,saved,target_date,original_target,original_saved,original_currency) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *',
+      [req.user.id, name.trim(), targetNum, savedVal, date || null, targetNum, savedVal, userCurrCode]
     );
     res.status(201).json(mapGoalRow(row));
   } catch (e) { safeError(res, e, 'Create goal'); }
@@ -82,10 +84,16 @@ router.put('/goals/:id', auth, async (req, res) => {
     const hasDateProp = Object.prototype.hasOwnProperty.call(req.body, 'date');
     const finalDate = hasDateProp ? (date || null) : existing.target_date;
 
+    const userCurrCode = normalizeCurrency(req.user?.currency || 'INR').code;
+    const origTarget = target !== undefined ? finalTarget : (existing.original_target ?? finalTarget);
+    const origSaved = saved !== undefined ? finalSaved : (existing.original_saved ?? finalSaved);
+    const origCurr = (target !== undefined || saved !== undefined) ? userCurrCode : (existing.original_currency || userCurrCode);
+
     const row = await db.get(
-      `UPDATE goals SET name=$1, target=$2, saved=$3, target_date=$4
-       WHERE id=$5 AND user_id=$6 RETURNING *`,
-      [finalName, finalTarget, finalSaved, finalDate, id, req.user.id]
+      `UPDATE goals SET name=$1, target=$2, saved=$3, target_date=$4,
+         original_target=$5, original_saved=$6, original_currency=$7
+       WHERE id=$8 AND user_id=$9 RETURNING *`,
+      [finalName, finalTarget, finalSaved, finalDate, origTarget, origSaved, origCurr, id, req.user.id]
     );
     res.json(mapGoalRow(row));
   } catch (e) { safeError(res, e, 'Update goal'); }

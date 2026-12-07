@@ -15,7 +15,7 @@ const {
   parsePositiveIntId
 } = require('../utils');
 const { normalizeCurrency, convertCurrency } = require('../services/currency');
-const { groq, createGroqCompletion, hasAiConsent } = require('../services/ai');
+const { groq, createGroqCompletion, cleanLLMOutput, hasAiConsent } = require('../services/ai');
 const { addPeriod } = require('../jobs/recurring');
 const router = express.Router();
 const auditCache = createMonthlyCache();
@@ -24,10 +24,17 @@ const auditCache = createMonthlyCache();
 router.get('/export/csv', auth, async (req, res) => {
   const user = req.user;
   try {
-    const rows = await db.all('SELECT * FROM transactions WHERE user_id=$1 ORDER BY date DESC', [user.id]);
+    const MAX_EXPORT_ROWS = 50000;
+    const rows = await db.all(
+      `SELECT date, type, category, description, amount, original_amount, original_currency, notes, tags
+       FROM transactions WHERE user_id=$1 ORDER BY date DESC LIMIT ${MAX_EXPORT_ROWS + 1}`,
+      [user.id]
+    );
+    const truncated = rows.length > MAX_EXPORT_ROWS;
+    const exportRows = truncated ? rows.slice(0, MAX_EXPORT_ROWS) : rows;
     const todayStr = getUserToday(user.timezone);
     const lines = ['Date,Type,Category,Description,Amount,OriginalAmount,OriginalCurrency,Notes,Tags'];
-    for (const r of rows) {
+    for (const r of exportRows) {
       const tags = Array.isArray(r.tags) ? r.tags.join(';') : '';
       lines.push([
         csvField(toDateString(r.date)),
@@ -43,6 +50,8 @@ router.get('/export/csv', auth, async (req, res) => {
     }
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="expenses-${todayStr}.csv"`);
+    res.setHeader('Access-Control-Expose-Headers', 'X-Export-Truncated');
+    res.setHeader('X-Export-Truncated', truncated ? 'true' : 'false');
     res.send('\uFEFF' + lines.join('\r\n'));
   } catch (e) { safeError(res, e, 'CSV export'); }
 });
@@ -479,9 +488,10 @@ Format your response in three crisp sections:
             }
           ],
           temperature: 0.4,
-          max_tokens: 500
+          max_tokens: 1500,
+          disableReasoning: true
         });
-        aiAnalysis = completion.choices[0]?.message?.content || '';
+        aiAnalysis = cleanLLMOutput(completion.choices[0]?.message?.content || '');
         if (aiAnalysis) auditCache.set(cacheKey, m, aiAnalysis);
       } catch (err) {
         console.warn('Groq CFO audit error:', err.message);

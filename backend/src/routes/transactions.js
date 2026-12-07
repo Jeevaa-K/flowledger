@@ -184,6 +184,9 @@ router.post('/transactions/split', auth, async (req, res) => {
     if (!Array.isArray(splits) || splits.length < 2) {
       return res.status(400).json({ error: 'Split transactions require at least 2 category parts' });
     }
+    if (splits.length > 50) {
+      return res.status(400).json({ error: 'Split transactions cannot exceed 50 parts' });
+    }
 
     const userBase = normalizeCurrency(req.user?.currency || 'INR');
     const sym = userBase.symbol;
@@ -191,11 +194,17 @@ router.post('/transactions/split', auth, async (req, res) => {
     // Validate each split part
     let sumAllocated = 0;
     for (const s of splits) {
+      if (!s || typeof s !== 'object') {
+        return res.status(400).json({ error: 'Each split part must be an object' });
+      }
       if (!isValidAmount(s.amount)) {
         return res.status(400).json({ error: `Invalid amount for category "${s.category || 'Unknown'}"` });
       }
       if (!s.category || typeof s.category !== 'string' || !s.category.trim() || s.category.trim().length > 60) {
         return res.status(400).json({ error: 'Every split part must have a valid category (max 60 chars)' });
+      }
+      if (s.note !== undefined && s.note !== null && (typeof s.note !== 'string' || s.note.length > 500)) {
+        return res.status(400).json({ error: 'Split part note too long (max 500 chars)' });
       }
       sumAllocated += parseFloat(s.amount);
     }
@@ -231,7 +240,7 @@ router.post('/transactions/split', auth, async (req, res) => {
             date,
             accId,
             partTags,
-            partNote || `Part of split bill "${description.trim()}" (${sym}${totalAmt})`,
+            (partNote || `Part of split bill "${description.trim()}" (${sym}${totalAmt})`).slice(0, 1000),
             splitId,
             partAmt,
             userBase.code
@@ -321,7 +330,10 @@ router.put('/transactions/:id', auth, async (req, res) => {
     const userBase = normalizeCurrency(userRow?.currency || req.user?.currency || 'INR');
 
     const existingOrigCurr = existing.original_currency ? normalizeCurrency(existing.original_currency).code : userBase.code;
-    let origCurr = currency !== undefined ? normalizeCurrency(currency).code : existingOrigCurr;
+    const hasCurrency = currency !== undefined && currency !== null && currency !== '';
+    let origCurr = hasCurrency
+      ? normalizeCurrency(currency).code
+      : (currency === null || currency === '' ? userBase.code : existingOrigCurr);
     let rate = exchange_rate !== undefined && exchange_rate !== null && exchange_rate !== ''
       ? parseFloat(exchange_rate)
       : (existing.exchange_rate ? parseFloat(existing.exchange_rate) : 1.0);
@@ -471,6 +483,10 @@ router.get('/summary', auth, async (req, res) => {
     const byCategory = await db.all(
       `SELECT category, SUM(amount) as total, COUNT(*) as count FROM transactions WHERE user_id=$1 AND type='expense' ${dateFilter} GROUP BY category ORDER BY total DESC`, p
     );
+    const topDaysRows = await db.all(
+      `SELECT date, SUM(amount) as total FROM transactions WHERE user_id=$1 AND type='expense' ${dateFilter} GROUP BY date ORDER BY total DESC LIMIT 7`, p
+    );
+    const topDays = (topDaysRows || []).map(r => ({ date: toDateString(r.date), total: parseFloat(r.total || 0) }));
     const monthlyTrend = await db.all(
       `SELECT TO_CHAR(date,'YYYY-MM') as month,
        SUM(CASE WHEN type='income' THEN amount ELSE 0 END) as income,
@@ -494,7 +510,7 @@ router.get('/summary', auth, async (req, res) => {
     }
     const forecastExpense = last3.length ? Math.round(last3.reduce((s, r) => s + parseFloat(r.expense), 0) / last3.length) : 0;
     const savingsRate = inc > 0 ? Number((((inc - exp) / inc) * 100).toFixed(1)) : 0;
-    res.json({ income: inc, expense: exp, balance: inc - exp, savingsRate, byCategory, monthlyTrend, forecastExpense });
+    res.json({ income: inc, expense: exp, balance: inc - exp, savingsRate, byCategory, topDays, monthlyTrend, forecastExpense });
   } catch (e) { safeError(res, e, 'Summary'); }
 });
 

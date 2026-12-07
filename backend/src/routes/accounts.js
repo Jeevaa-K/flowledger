@@ -104,8 +104,8 @@ router.post('/accounts', auth, async (req, res) => {
     const userBase = normalizeCurrency(req.user?.currency || 'INR');
     const rateToBase = accCurr.code === userBase.code ? 1.0 : getExchangeRate(accCurr.code, userBase.code);
     const row = await db.get(
-      'INSERT INTO accounts (user_id,name,type,starting_balance,color,currency) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *',
-      [req.user.id, name.trim(), accType, startBalVal, safeColor, accCurr.code]
+      'INSERT INTO accounts (user_id,name,type,starting_balance,color,currency,original_starting_balance,original_currency) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *',
+      [req.user.id, name.trim(), accType, startBalVal, safeColor, accCurr.code, startBalVal, accCurr.code]
     );
     const bal = Number(row.starting_balance);
     res.status(201).json({
@@ -153,7 +153,9 @@ router.put('/accounts/:id', auth, async (req, res) => {
       `UPDATE accounts SET
          name=COALESCE($1,name), type=COALESCE($2,type),
          starting_balance=COALESCE($3,starting_balance), color=COALESCE($4,color),
-         archived=COALESCE($5,archived), currency=COALESCE($6,currency)
+         archived=COALESCE($5,archived), currency=COALESCE($6,currency),
+         original_starting_balance=COALESCE($3,original_starting_balance),
+         original_currency=COALESCE($6,original_currency,currency)
        WHERE id=$7 AND user_id=$8 RETURNING *`,
       [name?.trim(), accType, startBal, safeColor, archived, accCurr, accountId, req.user.id]
     );

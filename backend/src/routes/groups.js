@@ -9,6 +9,7 @@ const {
   parsePositiveIntId,
   EMAIL_RE
 } = require('../utils');
+const { normalizeCurrency } = require('../services/currency');
 const router = express.Router();
 
 // ── Group Expense Splitting API ────────────────────────────────
@@ -327,19 +328,21 @@ router.post('/groups/:id/expenses', auth, async (req, res) => {
     }
 
     const expDate = date || getUserToday(req.user?.timezone);
+    const userCurrCode = normalizeCurrency(req.user?.currency || 'INR').code;
 
     const expense = await withTransaction(async (client) => {
       const expRes = await client.query(
-        `INSERT INTO group_expenses (group_id, payer_id, description, amount, category, date) 
-         VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
-        [groupId, payerId, description.trim(), totalAmt, (category && category.trim()) || 'Other', expDate]
+        `INSERT INTO group_expenses (group_id, payer_id, description, amount, category, date, original_amount, original_currency) 
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
+        [groupId, payerId, description.trim(), totalAmt, (category && category.trim()) || 'Other', expDate, totalAmt, userCurrCode]
       );
       const exp = expRes.rows[0];
 
       for (const s of splitList) {
+        const sAmt = parseFloat(s.split_amount);
         await client.query(
-          `INSERT INTO group_splits (expense_id, member_id, split_amount) VALUES ($1, $2, $3)`,
-          [exp.id, parsePositiveIntId(s.member_id), parseFloat(s.split_amount)]
+          `INSERT INTO group_splits (expense_id, member_id, split_amount, original_split_amount, original_currency) VALUES ($1, $2, $3, $4, $5)`,
+          [exp.id, parsePositiveIntId(s.member_id), sAmt, sAmt, userCurrCode]
         );
       }
       return exp;
@@ -383,18 +386,19 @@ router.post('/groups/:id/settle', auth, async (req, res) => {
 
     const expDate = date || getUserToday(req.user?.timezone);
     const desc = `Settlement: ${fromMember.name} paid ${toMember.name}`;
+    const userCurrCode = normalizeCurrency(req.user?.currency || 'INR').code;
 
     const expense = await withTransaction(async (client) => {
       const expRes = await client.query(
-        `INSERT INTO group_expenses (group_id, payer_id, description, amount, category, date, is_settlement) 
-         VALUES ($1, $2, $3, $4, 'Settlement', $5, true) RETURNING *`,
-        [groupId, fromId, desc, settleAmt, expDate]
+        `INSERT INTO group_expenses (group_id, payer_id, description, amount, category, date, is_settlement, original_amount, original_currency) 
+         VALUES ($1, $2, $3, $4, 'Settlement', $5, true, $6, $7) RETURNING *`,
+        [groupId, fromId, desc, settleAmt, expDate, settleAmt, userCurrCode]
       );
       const exp = expRes.rows[0];
 
       await client.query(
-        `INSERT INTO group_splits (expense_id, member_id, split_amount) VALUES ($1, $2, $3)`,
-        [exp.id, toId, settleAmt]
+        `INSERT INTO group_splits (expense_id, member_id, split_amount, original_split_amount, original_currency) VALUES ($1, $2, $3, $4, $5)`,
+        [exp.id, toId, settleAmt, settleAmt, userCurrCode]
       );
       return exp;
     });

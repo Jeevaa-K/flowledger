@@ -236,7 +236,12 @@ router.put('/recurring/:id', auth, async (req, res) => {
 
     const cleanTags = tags !== undefined ? sanitizeTags(tags) : existing.tags;
     const userBase = normalizeCurrency(req.user?.currency || 'INR').code;
-    const curr = normalizeCurrency(currency !== undefined ? currency : (existing.original_currency || existing.currency || userBase)).code;
+    const hasCurrency = currency !== undefined && currency !== null && currency !== '';
+    const curr = hasCurrency
+      ? normalizeCurrency(currency).code
+      : (currency === null || currency === ''
+        ? userBase
+        : normalizeCurrency(existing.original_currency || existing.currency || userBase).code);
     const origAmt = amount !== undefined
       ? parseFloat(amount)
       : parseFloat(existing.original_amount ?? existing.amount);

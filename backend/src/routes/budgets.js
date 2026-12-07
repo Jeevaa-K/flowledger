@@ -1,10 +1,11 @@
 const express = require('express');
 const { auth } = require('../middleware/auth');
 const { aiLimiter } = require('../middleware/security');
-const { db } = require('../db');
+const { db, withTransaction } = require('../db');
 const {
   safeError,
   createMonthlyCache,
+  getUserToday,
   getUserYearMonth,
   getMonthDateRange,
   isValidAmount,
@@ -13,7 +14,7 @@ const {
 } = require('../utils');
 const { STANDARD_CATEGORIES } = require('../constants/categories');
 const { normalizeCurrency, convertCurrency } = require('../services/currency');
-const { groq, createGroqCompletion, hasAiConsent } = require('../services/ai');
+const { groq, createGroqCompletion, cleanLLMOutput, hasAiConsent } = require('../services/ai');
 const router = express.Router();
 const budgetSummaryCache = createMonthlyCache();
 
@@ -57,9 +58,14 @@ router.post('/budgets', auth, async (req, res) => {
     if (!isValidAmount(monthly_limit)) return res.status(400).json({ error: 'Invalid limit' });
     const limit = parseFloat(monthly_limit);
     const cleanCat = normalizeCategory(category.trim(), STANDARD_CATEGORIES, category.trim());
+    const userCurrCode = normalizeCurrency(req.user?.currency || 'INR').code;
     const row = await db.get(
-      'INSERT INTO budgets (user_id,category,monthly_limit) VALUES ($1,$2,$3) ON CONFLICT (user_id,category) DO UPDATE SET monthly_limit=$3 RETURNING *',
-      [req.user.id, cleanCat, limit]
+      `INSERT INTO budgets (user_id,category,monthly_limit,original_limit,original_currency)
+       VALUES ($1,$2,$3,$4,$5)
+       ON CONFLICT (user_id,category) DO UPDATE
+         SET monthly_limit=$3, original_limit=$4, original_currency=$5
+       RETURNING *`,
+      [req.user.id, cleanCat, limit, limit, userCurrCode]
     );
     res.status(201).json({ ...(row || {}), monthly_limit: Number(row?.monthly_limit ?? limit), success: true });
   } catch (e) { safeError(res, e, 'Save budget'); }
@@ -82,54 +88,90 @@ router.get('/budgets/suggest', auth, aiLimiter, async (req, res) => {
     const userCurr = normalizeCurrency(req.user?.currency || 'INR');
     const sym = userCurr.symbol;
     const loc = userCurr.locale || 'en-US';
-    const currentMonth = getUserYearMonth(req.user?.timezone);
+    const tz = req.user?.timezone || 'Asia/Kolkata';
+    const todayStr = getUserToday(tz);
+    const currentMonth = todayStr.slice(0, 7);
+    const currentMonthStart = `${currentMonth}-01`;
+    const [curY, curM] = currentMonth.split('-').map(Number);
+    const windowStartDate = new Date(Date.UTC(curY, curM - 4, 1));
+    const windowStart = `${windowStartDate.getUTCFullYear()}-${String(windowStartDate.getUTCMonth() + 1).padStart(2, '0')}-01`;
 
     // 1. Existing user budgets
     const existingBudgets = await db.all('SELECT * FROM budgets WHERE user_id=$1', [userId]);
     const budgetMap = new Map();
     existingBudgets.forEach(b => budgetMap.set(b.category, b));
 
-    // 2. Query distinct months of expense activity in past 90 days (3 months)
+    // 2. Query completed months in the trailing 3-month window (user timezone),
+    // excluding the partial current month so mid-month data never understates averages.
     const monthsRow = await db.all(
       `SELECT DISTINCT TO_CHAR(date, 'YYYY-MM') as month 
        FROM transactions 
-       WHERE user_id=$1 AND type='expense' AND date >= CURRENT_DATE - INTERVAL '90 days'
+       WHERE user_id=$1 AND type='expense' AND date >= $2 AND date < $3
        ORDER BY month DESC`,
-      [userId]
+      [userId, windowStart, currentMonthStart]
     );
 
-    const activeMonthsCount = Math.max(monthsRow.length, 1);
-    const latestMonth = monthsRow[0]?.month || currentMonth;
-    const { start: latestStart, end: latestEnd } = getMonthDateRange(latestMonth);
+    let effectiveMonths = monthsRow.length;
+    let latestMonth = monthsRow[0]?.month || currentMonth;
+    let catRows = [];
 
-    // 3. Category totals over active 90-day period
-    let catRows = await db.all(
-      `SELECT category,
-              SUM(amount) as total_spent,
-              COUNT(*) as tx_count,
-              SUM(CASE WHEN date >= $2 AND date <= $3 THEN amount ELSE 0 END) as latest_month_spent
-       FROM transactions
-       WHERE user_id=$1 AND type='expense' AND date >= CURRENT_DATE - INTERVAL '90 days'
-       GROUP BY category
-       ORDER BY total_spent DESC`,
-      [userId, latestStart, latestEnd]
-    );
-
-    let effectiveMonths = activeMonthsCount;
-    if (catRows.length === 0) {
-      const allTimeCatRows = await db.all(
-        `SELECT category, SUM(amount) as total_spent, COUNT(*) as tx_count, SUM(amount) as latest_month_spent
+    if (effectiveMonths > 0) {
+      const { start: latestStart, end: latestEnd } = getMonthDateRange(latestMonth);
+      catRows = await db.all(
+        `SELECT category,
+                SUM(amount) as total_spent,
+                COUNT(*) as tx_count,
+                SUM(CASE WHEN date >= $4 AND date <= $5 THEN amount ELSE 0 END) as latest_month_spent
          FROM transactions
-         WHERE user_id=$1 AND type='expense'
+         WHERE user_id=$1 AND type='expense' AND date >= $2 AND date < $3
          GROUP BY category
          ORDER BY total_spent DESC`,
-        [userId]
+        [userId, windowStart, currentMonthStart, latestStart, latestEnd]
       );
-      if (allTimeCatRows.length > 0) {
-        catRows = allTimeCatRows;
-        effectiveMonths = 1;
+    } else {
+      // Brand-new user with no completed months yet: fall back to current month
+      // (in user's timezone) or all-time history so they still receive suggestions.
+      catRows = await db.all(
+        `SELECT category, SUM(amount) as total_spent, COUNT(*) as tx_count, SUM(amount) as latest_month_spent
+         FROM transactions
+         WHERE user_id=$1 AND type='expense' AND date >= $2 AND date <= $3
+         GROUP BY category
+         ORDER BY total_spent DESC`,
+        [userId, currentMonthStart, todayStr]
+      );
+      effectiveMonths = 1;
+      if (catRows.length === 0) {
+        const allMonthsRow = await db.all(
+          `SELECT DISTINCT TO_CHAR(date, 'YYYY-MM') as month
+           FROM transactions WHERE user_id=$1 AND type='expense'`,
+          [userId]
+        );
+        const allTimeCatRows = await db.all(
+          `SELECT category, SUM(amount) as total_spent, COUNT(*) as tx_count, SUM(amount) as latest_month_spent
+           FROM transactions
+           WHERE user_id=$1 AND type='expense'
+           GROUP BY category
+           ORDER BY total_spent DESC`,
+          [userId]
+        );
+        if (allTimeCatRows.length > 0) {
+          catRows = allTimeCatRows;
+          effectiveMonths = Math.max(allMonthsRow.length, 1);
+        }
       }
     }
+
+    // Merge aliases (e.g. "groceries" -> "Food") so suggestions align with normalized budgets
+    const mergedByCat = new Map();
+    for (const row of catRows) {
+      const normCat = normalizeCategory(row.category, STANDARD_CATEGORIES, row.category);
+      const prev = mergedByCat.get(normCat) || { category: normCat, total_spent: 0, tx_count: 0, latest_month_spent: 0 };
+      prev.total_spent += parseFloat(row.total_spent) || 0;
+      prev.tx_count += parseInt(row.tx_count, 10) || 0;
+      prev.latest_month_spent += parseFloat(row.latest_month_spent) || 0;
+      mergedByCat.set(normCat, prev);
+    }
+    catRows = [...mergedByCat.values()].sort((a, b) => b.total_spent - a.total_spent);
 
     const scaleStarter = (inrAmt) => {
       if (userCurr.code === 'INR') return inrAmt;
@@ -232,10 +274,11 @@ Do not use markdown headers (#). Keep it encouraging, numbers-focused, and under
 
         const completion = await createGroqCompletion({
           messages: [{ role: 'user', content: prompt }],
-          max_tokens: 160,
-          temperature: 0.6
+          max_tokens: 800,
+          temperature: 0.6,
+          disableReasoning: true
         });
-        aiSummary = completion.choices[0]?.message?.content?.trim() || '';
+        aiSummary = cleanLLMOutput(completion.choices[0]?.message?.content || '');
         if (aiSummary) budgetSummaryCache.set(cacheKey, currentMonth, aiSummary);
       } catch (err) {
         aiSummary = '';
@@ -265,21 +308,35 @@ router.post('/budgets/apply-suggestions', auth, async (req, res) => {
       return res.status(400).json({ error: 'No budgets provided to apply' });
     }
 
-    let appliedCount = 0;
+    const userCurrCode = normalizeCurrency(req.user?.currency || 'INR').code;
+    const normalizedMap = new Map();
     for (const b of budgets) {
       if (!b || typeof b.category !== 'string') continue;
-      const category = b.category.trim();
-      if (!category || category.length > 60) continue;
+      const rawCategory = b.category.trim();
+      if (!rawCategory || rawCategory.length > 60) continue;
       if (!isValidAmount(b.monthly_limit)) continue;
+      const category = normalizeCategory(rawCategory, STANDARD_CATEGORIES, rawCategory);
       const limit = parseFloat(b.monthly_limit);
-      await db.run(
-        'INSERT INTO budgets (user_id, category, monthly_limit) VALUES ($1,$2,$3) ON CONFLICT (user_id, category) DO UPDATE SET monthly_limit=$3',
-        [req.user.id, category, limit]
-      );
-      appliedCount++;
+      normalizedMap.set(category, limit);
     }
 
-    res.json({ success: true, count: appliedCount });
+    if (normalizedMap.size === 0) {
+      return res.status(400).json({ error: 'No valid budgets provided to apply' });
+    }
+
+    await withTransaction(async (client) => {
+      for (const [category, limit] of normalizedMap.entries()) {
+        await client.query(
+          `INSERT INTO budgets (user_id, category, monthly_limit, original_limit, original_currency)
+           VALUES ($1,$2,$3,$4,$5)
+           ON CONFLICT (user_id, category) DO UPDATE
+             SET monthly_limit=$3, original_limit=$4, original_currency=$5`,
+          [req.user.id, category, limit, limit, userCurrCode]
+        );
+      }
+    });
+
+    res.json({ success: true, count: normalizedMap.size });
   } catch (e) {
     safeError(res, e, 'Apply budget suggestions');
   }
