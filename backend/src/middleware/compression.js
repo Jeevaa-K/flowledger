@@ -52,11 +52,17 @@ function compressionMiddleware(req, res, next) {
     gzip.on('data', (chunk) => {
       origWrite(chunk);
     });
+    gzip.on('drain', () => {
+      res.emit('drain');
+    });
     gzip.on('end', () => {
       origEnd();
     });
     gzip.on('error', () => {
       origEnd();
+    });
+    res.once('close', () => {
+      if (gzip && !gzip.destroyed) gzip.destroy();
     });
   };
 
