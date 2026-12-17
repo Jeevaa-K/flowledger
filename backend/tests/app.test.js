@@ -209,21 +209,20 @@ describe('currency change – amount conversion', () => {
   const authCookie = () => sessionCookie({ id: 1, name: 'T', email: 't@t.io', token_version: 1 });
 
   test('PUT /auth/profile converts transaction amounts using conv.converted, not conv.amount', async () => {
-    // db.get: (1) SELECT currency → oldCurr='₹', (2) auth middleware user lookup
-    db.get
-      .mockResolvedValueOnce({ id: 1, name: 'T', email: 't@t.io', currency: '₹', theme: 'light', token_version: 1 }) // auth middleware
-      .mockResolvedValueOnce({ currency: '₹' }); // SELECT currency for profile
+    db.get.mockResolvedValueOnce({ id: 1, name: 'T', email: 't@t.io', currency: '₹', theme: 'light', token_version: 1 }); // auth middleware
 
-    // db.all: transactions then accounts
-    db.all
-      .mockResolvedValueOnce([
-        { id: 10, amount: '8450', original_amount: null, original_currency: null }
-      ])
-      .mockResolvedValueOnce([
-        { id: 20, starting_balance: '10000', currency: '₹' }
-      ]);
-
-    db.run.mockResolvedValue({});
+    db.run.mockImplementation(async (sql) => {
+      if (sql.includes('SELECT currency FROM users')) {
+        return { rows: [{ currency: '₹' }] };
+      }
+      if (sql.includes('FROM transactions')) {
+        return { rows: [{ id: 10, amount: '8450', original_amount: null, original_currency: null }] };
+      }
+      if (sql.includes('FROM accounts')) {
+        return { rows: [{ id: 20, starting_balance: '10000', currency: '₹', original_starting_balance: null, original_currency: null }] };
+      }
+      return { rows: [] };
+    });
 
     const res = await request(app)
       .put('/api/auth/profile')
@@ -255,10 +254,13 @@ describe('currency change – amount conversion', () => {
   });
 
   test('no currency change → no conversion queries run', async () => {
-    db.get
-      .mockResolvedValueOnce({ id: 1, name: 'T', email: 't@t.io', currency: '₹', theme: 'light', token_version: 1 })
-      .mockResolvedValueOnce({ currency: '₹' });
-    db.run.mockResolvedValue({});
+    db.get.mockResolvedValueOnce({ id: 1, name: 'T', email: 't@t.io', currency: '₹', theme: 'light', token_version: 1 });
+    db.run.mockImplementation(async (sql) => {
+      if (sql.includes('SELECT currency FROM users')) {
+        return { rows: [{ currency: '₹' }] };
+      }
+      return { rows: [] };
+    });
 
     const res = await request(app)
       .put('/api/auth/profile')
@@ -266,7 +268,7 @@ describe('currency change – amount conversion', () => {
       .send({ theme: 'dark' }); // no currency key → no conversion
 
     expect(res.status).toBe(200);
-    const hasConversionCall = db.all.mock.calls.some(
+    const hasConversionCall = db.run.mock.calls.some(
       (c) => typeof c[0] === 'string' && c[0].includes('transactions')
     );
     expect(hasConversionCall).toBe(false);
