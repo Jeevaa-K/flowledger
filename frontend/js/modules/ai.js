@@ -118,6 +118,9 @@ export const AIModule = {
 
   async switchAiSession(sessionId) {
     State.aiSessionId = sessionId;
+    const reqSeq = (this._switchReqSeq = (this._switchReqSeq || 0) + 1);
+    this._sendSeq = (this._sendSeq || 0) + 1;
+
     const session = State.aiSessions.find(s => s.id === sessionId);
     if (session && session.model) {
       this.selectAiModel(session.model);
@@ -134,6 +137,8 @@ export const AIModule = {
 
     try {
       const data = await API.get(`/ai/sessions/${sessionId}`);
+      if (reqSeq !== this._switchReqSeq || State.aiSessionId !== sessionId) return;
+      if (!c) return;
       c.innerHTML = '';
       if (!data.messages || !data.messages.length) {
         c.innerHTML = this.AI_WELCOME_HTML;
@@ -142,11 +147,18 @@ export const AIModule = {
       data.messages.forEach(m => this.appendMsg(m.role, m.content, m.model || State.aiModel));
       c.scrollTop = c.scrollHeight;
     } catch (e) {
+      if (reqSeq !== this._switchReqSeq || State.aiSessionId !== sessionId) return;
+      if (c) {
+        c.innerHTML = '<div style="padding:24px;text-align:center;color:var(--expense);font-size:13px">Failed to load conversation. <button type="button" class="btn-secondary ai-retry-session" style="margin-left:8px">Retry</button></div>';
+        c.querySelector('.ai-retry-session')?.addEventListener('click', () => this.switchAiSession(sessionId));
+      }
       UI.toast('Failed to load chat: ' + e.message, 'error');
     }
   },
 
   startNewAiChat() {
+    this._switchReqSeq = (this._switchReqSeq || 0) + 1;
+    this._sendSeq = (this._sendSeq || 0) + 1;
     State.aiSessionId = null;
     const titleEl = document.getElementById('chatSessionTitle');
     if (titleEl) titleEl.textContent = 'New Conversation';
@@ -245,7 +257,7 @@ export const AIModule = {
   },
 
   async sendChat(msg) {
-    if (!msg || !msg.trim()) return;
+    if (!msg || !msg.trim() || this._chatInFlight) return;
 
     // Check local consent flag before making a network round-trip
     const user = JSON.parse(localStorage.getItem('fl_user') || '{}');
@@ -256,8 +268,14 @@ export const AIModule = {
 
     const input = document.getElementById('chatInput');
     const btn = document.getElementById('chatSend');
+    const suggestBtns = document.querySelectorAll('.ai-suggest-btn, .suggest-chip');
+    this._chatInFlight = true;
+    const originSessionId = State.aiSessionId;
+    const sendSeq = (this._sendSeq = (this._sendSeq || 0) + 1);
+
     if (input) input.value = '';
     if (btn) btn.disabled = true;
+    suggestBtns.forEach(b => { b.disabled = true; });
 
     this.appendMsg('user', msg);
     this.appendTyping();
@@ -266,8 +284,12 @@ export const AIModule = {
       const res = await API.post('/ai/chat', {
         message: msg,
         model: State.aiModel,
-        session_id: State.aiSessionId
+        session_id: originSessionId
       });
+      if (sendSeq !== this._sendSeq || State.aiSessionId !== originSessionId) {
+        if (res && res.session_id) this.loadAiSessions();
+        return;
+      }
       document.getElementById('typingIndicator')?.remove();
 
       if (res && res.session_id && !State.aiSessionId) {
@@ -281,10 +303,14 @@ export const AIModule = {
         UI.toast('Review and confirm the proposed transaction', 'info');
       }
     } catch(e) {
-      document.getElementById('typingIndicator')?.remove();
-      this.appendMsg('assistant', 'Error: ' + e.message);
+      if (sendSeq === this._sendSeq && State.aiSessionId === originSessionId) {
+        document.getElementById('typingIndicator')?.remove();
+        this.appendMsg('assistant', 'Error: ' + e.message);
+      }
     } finally {
+      this._chatInFlight = false;
       if (btn) btn.disabled = false;
+      suggestBtns.forEach(b => { b.disabled = false; });
       input?.focus();
     }
   },
@@ -364,6 +390,7 @@ export const AIModule = {
       };
 
       rec.onresult = (event) => {
+        rec._hadTranscript = true;
         let interim = '';
         let final   = '';
         for (let i = event.resultIndex; i < event.results.length; i++) {
@@ -394,10 +421,9 @@ export const AIModule = {
         micBtn.title = 'Click to speak';
         input.placeholder = 'Enter transaction details...';
         const transcript = input.value.trim();
-        if (transcript) {
-          UI.toast(`Heard: "${transcript}"`, 'success');
-          const quickBtn = document.getElementById('aiQuickSubmitBtn');
-          setTimeout(() => quickBtn?.click(), 300);
+        if (rec._hadTranscript && transcript) {
+          UI.toast(`Transcript ready: "${transcript}" — review and click Extract`, 'success');
+          input.focus();
         }
       };
 

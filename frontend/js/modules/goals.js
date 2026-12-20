@@ -51,11 +51,12 @@ export const GoalsModule = {
   addSavings(id) {
     const goal = State.goals.find(g => g.id === id);
     if (!goal) return;
+    this._pendingSavingsReq = null;
     UI.openAddSavingsModal(goal);
   },
 
   async submitSavingsDeposit() {
-    const goalId = parseInt(document.getElementById('asGoalId')?.value);
+    const goalId = parseInt(document.getElementById('asGoalId')?.value, 10);
     const goal = State.goals.find(g => g.id === goalId);
     if (!goal) {
       UI.toast('Goal not found', 'error');
@@ -79,12 +80,21 @@ export const GoalsModule = {
       UI.toast(`Cannot withdraw more than saved balance (${fmt(currentSaved)})`, 'error');
       return;
     }
+    if (isDeposit && target > 0 && currentSaved + amount > target) {
+      UI.toast(`Deposit exceeds target (${fmt(target)})`, 'error');
+      return;
+    }
 
-    const newSaved = isDeposit ? (currentSaved + amount) : Math.max(0, currentSaved - amount);
-    const dateVal = document.getElementById('asDate')?.value || new Date().toISOString().slice(0, 10);
+    const dateVal = document.getElementById('asDate')?.value || (typeof getLocalDateString === 'function' ? getLocalDateString() : new Date().toLocaleDateString('en-CA'));
     const noteVal = document.getElementById('asNote')?.value.trim();
     const accountVal = document.getElementById('asSourceAccount')?.value;
-    const logTxn = document.getElementById('asLogTxn')?.checked;
+    const logTxn = Boolean(document.getElementById('asLogTxn')?.checked);
+
+    const sig = `${goal.id}:${mode}:${amount}:${logTxn}:${dateVal}:${noteVal || ''}:${accountVal || ''}`;
+    if (!this._pendingSavingsReq || this._pendingSavingsReq.sig !== sig) {
+      const id = (typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : `req_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+      this._pendingSavingsReq = { sig, id };
+    }
 
     const btn = document.getElementById('asSubmitBtn');
     if (btn) {
@@ -94,36 +104,27 @@ export const GoalsModule = {
     }
 
     try {
-      await API.put(`/goals/${goal.id}`, {
-        name: goal.name,
-        target: goal.target,
-        saved: newSaved,
-        date: goal.date
+      const res = await API.post(`/goals/${goal.id}/savings`, {
+        mode,
+        amount,
+        log_txn: logTxn,
+        date: dateVal,
+        note: noteVal,
+        account_id: accountVal ? parseInt(accountVal, 10) : null,
+        request_id: this._pendingSavingsReq.id
       });
+      this._pendingSavingsReq = null;
 
-      if (logTxn) {
-        const txnDescription = noteVal || (isDeposit ? `Savings: ${goal.name}` : `Withdrawal: ${goal.name}`);
-        const txnType = isDeposit ? 'expense' : 'income';
-        const txnCategory = isDeposit ? 'Investment' : 'Savings';
-        const accountId = accountVal ? parseInt(accountVal) : null;
-
-        await API.post('/transactions', {
-          description: txnDescription,
-          amount: amount,
-          type: txnType,
-          category: txnCategory,
-          date: dateVal,
-          account_id: accountId
-        });
-      }
-
-      const newPct = target > 0 ? Math.min(Math.round((newSaved / target) * 100), 100) : 0;
-      if (isDeposit && newSaved >= target) {
-        UI.toast(`Congratulations! You reached your goal for "${goal.name}"!`, 'success');
+      const updatedGoal = res?.goal || goal;
+      const newSaved = Number(updatedGoal.saved) || 0;
+      const updatedTarget = Number(updatedGoal.target) || target;
+      const newPct = updatedTarget > 0 ? Math.min(Math.round((newSaved / updatedTarget) * 100), 100) : 0;
+      if (isDeposit && updatedTarget > 0 && newSaved >= updatedTarget) {
+        UI.toast(`Congratulations! You reached your goal for "${updatedGoal.name}"!`, 'success');
       } else if (isDeposit) {
-        UI.toast(`Added ${fmt(amount)} to "${goal.name}" (${newPct}% reached)`, 'success');
+        UI.toast(`Added ${fmt(amount)} to "${updatedGoal.name}" (${newPct}% reached)`, 'success');
       } else {
-        UI.toast(`Withdrew ${fmt(amount)} from "${goal.name}" (${newPct}% remaining)`, 'success');
+        UI.toast(`Withdrew ${fmt(amount)} from "${updatedGoal.name}" (${newPct}% remaining)`, 'success');
       }
 
       UI.closeAddSavingsModal();
@@ -135,6 +136,9 @@ export const GoalsModule = {
         if (State.page === 'transactions' && typeof this.loadTransactions === 'function') await this.loadTransactions();
       }
     } catch (e) {
+      if (/^4\d\d:/.test(String(e.message || ''))) {
+        this._pendingSavingsReq = null;
+      }
       UI.toast('' + e.message.replace(/^\d+:\s*/, ''), 'error');
     } finally {
       if (btn) {

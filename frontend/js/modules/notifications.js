@@ -4,6 +4,7 @@ export const Notifications = {
   recurringItems: [],
   cashflowItems: [],
   burnRateItems: [],
+  loadedSources: new Set(),
   clearedKeys: new Set(JSON.parse(localStorage.getItem('fl_notif_cleared') || '[]')),
 
   init() {
@@ -35,16 +36,19 @@ export const Notifications = {
   },
 
   setBudgetAlerts(rawItems) {
-    this.budgetItems = rawItems.map(i => ({ ...i, key: i.title, action: 'goto-budgets' }));
+    this.loadedSources.add('budget');
+    this.budgetItems = rawItems.map(i => ({ ...i, source: 'budget', key: i.key || `budget:${i.title}`, action: 'goto-budgets' }));
     this.recompute();
   },
 
   setRecurringAlerts(renewals) {
+    this.loadedSources.add('recurring');
     this.recurringItems = renewals.map(r => ({
       icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>',
       level: r.diffDays <= 1 ? 'danger' : 'warning',
       title: `Upcoming Renewal: ${r.description}`,
       sub: `${r.diffDays === 0 ? 'Due today' : r.diffDays === 1 ? 'Due tomorrow' : 'Renews in ' + r.diffDays + ' days'} · ${fmt(r.amount)}`,
+      source: 'recurring',
       key: `rec_${r.id}_${r.next_date}`,
       action: 'goto-recurring'
     }));
@@ -52,20 +56,26 @@ export const Notifications = {
   },
 
   setCashflowAlert(alerts) {
-    this.cashflowItems = (alerts || []).map(a => ({ ...a, key: a.title, action: 'goto-dashboard' }));
+    this.loadedSources.add('cashflow');
+    this.cashflowItems = (alerts || []).map(a => ({ ...a, source: 'cashflow', key: a.key || `cf:${a.title}`, action: 'goto-dashboard' }));
     this.recompute();
   },
 
   setBurnRateAlert(alerts) {
-    this.burnRateItems = (alerts || []).map(a => ({ ...a, key: a.title, action: 'goto-dashboard' }));
+    this.loadedSources.add('burnrate');
+    this.burnRateItems = (alerts || []).map(a => ({ ...a, source: 'burnrate', key: a.key || `burn:${a.title}`, action: 'goto-dashboard' }));
     this.recompute();
   },
 
   recompute() {
     this.items = [...this.budgetItems, ...this.recurringItems, ...this.cashflowItems, ...this.burnRateItems];
     const activeKeys = new Set(this.items.map(i => i.key));
-    this.clearedKeys = new Set([...this.clearedKeys].filter(k => activeKeys.has(k)));
-    this.persist();
+    const allSourcesLoaded = this.loadedSources.has('budget') && this.loadedSources.has('recurring') &&
+      this.loadedSources.has('cashflow') && this.loadedSources.has('burnrate');
+    if (allSourcesLoaded) {
+      this.clearedKeys = new Set([...this.clearedKeys].filter(k => activeKeys.has(k)));
+      this.persist();
+    }
     this.render();
   },
 

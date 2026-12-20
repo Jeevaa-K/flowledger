@@ -228,8 +228,8 @@ const Recurring = {
         else if (r.frequency === 'yearly')  monthlyExp += amt / 12;
 
         if (r.next_date) {
-          const due = new Date(r.next_date);
-          due.setHours(0, 0, 0, 0);
+          const [ry, rm, rd] = String(r.next_date).slice(0, 10).split('-').map(Number);
+          const due = new Date(ry, rm - 1, rd);
           const diffDays = Math.round((due - today) / (1000 * 60 * 60 * 24));
           if (diffDays >= 0 && diffDays < minDays) {
             minDays = diffDays;
@@ -280,18 +280,21 @@ const Recurring = {
     let pendingDue = 0;
 
     for (const r of this.items) {
+      if (!r.active) continue;
       const amt = parseFloat(r.amount) || 0;
       if (!r.next_date || amt <= 0) continue;
 
-      const [ny, nm, nd] = r.next_date.split('-').map(Number);
+      const nextStr = String(r.next_date).slice(0, 10);
+      const [ny, nm, nd] = nextStr.split('-').map(Number);
+      const anchorDay = Number(r.anchor_day) || nd;
       const itemDays = [];
 
       if (r.frequency === 'monthly') {
-        const targetDay = Math.min(nd, daysInMonth);
+        const targetDay = Math.min(anchorDay, daysInMonth);
         itemDays.push(targetDay);
       } else if (r.frequency === 'yearly') {
-        if ((nm - 1) === month) {
-          const targetDay = Math.min(nd, daysInMonth);
+        if ((nm - 1) === month && year >= ny) {
+          const targetDay = Math.min(anchorDay, daysInMonth);
           itemDays.push(targetDay);
         }
       } else if (r.frequency === 'weekly') {
@@ -309,6 +312,7 @@ const Recurring = {
 
       for (const d of itemDays) {
         const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+        if (dateStr < nextStr) continue;
         const occDate = new Date(year, month, d);
         occDate.setHours(0, 0, 0, 0);
         const diffDays = Math.round((occDate - today) / (1000 * 60 * 60 * 24));
@@ -594,29 +598,23 @@ const Recurring = {
     if (!item) return;
 
     try {
-      const defaultAcc = (typeof State !== 'undefined' && Array.isArray(State.accounts) && State.accounts[0])
-        ? State.accounts[0].id
-        : null;
-
-      await API.post('/transactions', {
-        description: item.description,
-        amount: parseFloat(item.amount),
-        type: item.type || 'expense',
-        category: item.category || 'Bills',
+      await API.post(`/recurring/${itemId}/log`, {
         date: dateStr,
-        account_id: defaultAcc
+        account_id: item.account_id || undefined
       });
 
       UI.toast(`Logged ${item.description} (${fmt(item.amount)}) to Transactions!`, 'success');
       this.closeDayModal();
+      await this.load();
 
       // Refresh app data in background
       if (typeof App !== 'undefined') {
         if (typeof App.loadTransactions === 'function') App.loadTransactions();
+        if (typeof App.loadAccounts === 'function') App.loadAccounts();
         if (typeof App.loadDashboard === 'function') App.loadDashboard();
       }
     } catch (err) {
-      UI.toast('Failed to log payment: ' + (err.message || 'Unknown error'), 'error');
+      UI.toast('Failed to log payment: ' + (err.message.replace(/^\d+:\s*/, '') || 'Unknown error'), 'error');
     }
   },
 
@@ -646,8 +644,8 @@ const Recurring = {
     const upcoming = this.items
       .filter(r => r.active && r.type === 'expense' && r.next_date)
       .map(r => {
-        const due = new Date(r.next_date);
-        due.setHours(0, 0, 0, 0);
+        const [ry, rm, rd] = String(r.next_date).slice(0, 10).split('-').map(Number);
+        const due = new Date(ry, rm - 1, rd);
         const diffDays = Math.round((due - today) / (1000 * 60 * 60 * 24));
         return { ...r, diffDays };
       })
@@ -883,9 +881,7 @@ const Recurring = {
 
   async toggle(id, currentActive) {
     try {
-      const item = (await API.get('/recurring')).find(r => r.id === id);
-      if (!item) return;
-      await API.put(`/recurring/${id}`, { ...item, active: currentActive ? 0 : 1 });
+      await API.put(`/recurring/${id}`, { active: currentActive ? 0 : 1 });
       UI.toast(currentActive ? 'Subscription paused' : 'Subscription resumed', 'success');
       this.load();
     } catch(e) { UI.toast('Error toggling subscription', 'error'); }

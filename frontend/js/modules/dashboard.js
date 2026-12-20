@@ -1,28 +1,40 @@
 import { State } from './state.js';
 
 export const DashboardModule = {
+  _dashReqSeq: 0,
+  _burnReqSeq: 0,
+  _cfReqSeq: 0,
+
   async loadDashboard() {
     const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+    const reqMonth = State.month;
+    const reqYear = State.year;
+    const reqSeq = ++this._dashReqSeq;
+
     const ml = document.getElementById('monthLabel');
     const cl = document.getElementById('currentMonthLabel');
-    if (ml) ml.textContent = months[State.month - 1];
-    if (cl) cl.textContent = `${months[State.month - 1]} ${State.year}`;
+    if (ml) ml.textContent = months[reqMonth - 1];
+    if (cl) cl.textContent = `${months[reqMonth - 1]} ${reqYear}`;
 
     const kpiIds = ['kpiBalance', 'kpiIncome', 'kpiExpense', 'kpiSavings'];
     kpiIds.forEach(id => document.getElementById(id)?.classList.add('is-loading'));
 
-    try {
-      const isCurrentMonth = State.month === (new Date().getMonth() + 1) && State.year === new Date().getFullYear();
-      const [summary, txns, budgets] = await Promise.all([
-        API.get(`/summary?month=${State.month}&year=${State.year}`),
-        API.get('/transactions?limit=6&sort=created_desc'),
-        isCurrentMonth ? API.get('/budgets') : Promise.resolve([])
-      ]);
+    const isCurrentMonth = reqMonth === (new Date().getMonth() + 1) && reqYear === new Date().getFullYear();
+    const [summaryRes, txnsRes, budgetsRes] = await Promise.allSettled([
+      API.get(`/summary?month=${reqMonth}&year=${reqYear}`),
+      API.get('/transactions?limit=6&sort=created_desc'),
+      isCurrentMonth ? API.get('/budgets') : Promise.resolve([])
+    ]);
+
+    if (reqSeq !== this._dashReqSeq || reqMonth !== State.month || reqYear !== State.year) return;
+
+    const setText = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
+    const summary = summaryRes.status === 'fulfilled' ? summaryRes.value : null;
+    const txns = txnsRes.status === 'fulfilled' ? txnsRes.value : null;
+    const budgets = budgetsRes.status === 'fulfilled' ? budgetsRes.value : [];
+
+    if (summary) {
       State.summary = summary;
-      State.transactions = txns;
-
-      const setText = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
-
       setText('kpiBalance', fmt(summary.balance));
       const balEl = document.getElementById('kpiBalance');
       if (balEl) balEl.classList.toggle('negative', summary.balance < 0);
@@ -42,35 +54,58 @@ export const DashboardModule = {
       Charts.renderDoughnut(summary.byCategory);
       Charts.renderBar(summary.monthlyTrend);
 
-      // Forecast
+      // Forecast (explicitly hide & clear when forecastExpense <= 0)
+      const fb = document.getElementById('forecastBanner');
+      const fa = document.getElementById('forecastBannerAmt');
+      const fb2 = document.getElementById('forecastBadge');
+      const fa2 = document.getElementById('forecastAmt');
       if (summary.forecastExpense > 0) {
-        const fb = document.getElementById('forecastBanner');
-        const fa = document.getElementById('forecastBannerAmt');
-        const fb2 = document.getElementById('forecastBadge');
-        const fa2 = document.getElementById('forecastAmt');
         if (fb) fb.style.display = 'flex';
         if (fa) fa.textContent = fmt(summary.forecastExpense);
         if (fb2) fb2.style.display = 'block';
         if (fa2) fa2.textContent = fmt(summary.forecastExpense);
+      } else {
+        if (fb) fb.style.display = 'none';
+        if (fa) fa.textContent = '';
+        if (fb2) fb2.style.display = 'none';
+        if (fa2) fa2.textContent = '';
       }
 
-      this.renderBudgetAlert(budgets);
-      this.updateHealthScore(summary, budgets, State.accounts);
-      this.loadBurnRate();
-      this.loadCashflowForecast();
-      UI.renderTxnList(txns, 'recentTxns', 6, false);
       UI.renderTopCats(summary.byCategory || []);
 
-      const inTxns = txns.filter(t => t.type === 'income').length;
-      const exTxns = txns.filter(t => t.type === 'expense').length;
-      setText('incomeCount', `${inTxns} transaction${inTxns !== 1 ? 's' : ''}`);
-      setText('expenseCount', `${exTxns} transaction${exTxns !== 1 ? 's' : ''}`);
+      const inCount = summary.incomeCount !== undefined
+        ? summary.incomeCount
+        : (txns ? txns.filter(t => t.type === 'income').length : 0);
+      const exCount = summary.expenseCount !== undefined
+        ? summary.expenseCount
+        : (txns ? txns.filter(t => t.type === 'expense').length : 0);
+      setText('incomeCount', `${inCount} transaction${inCount !== 1 ? 's' : ''}`);
+      setText('expenseCount', `${exCount} transaction${exCount !== 1 ? 's' : ''}`);
 
-    } catch (e) {
-      console.error('Dashboard error:', e);
+      this.updateHealthScore(summary, budgets, State.accounts);
+    } else {
+      console.error('Dashboard summary error:', summaryRes.reason);
       kpiIds.forEach(id => document.getElementById(id)?.classList.remove('is-loading'));
-      UI.toast('Could not load data. Is the server running?', 'error');
+      UI.toast('Could not load monthly summary', 'error');
     }
+
+    if (txns) {
+      State.transactions = txns;
+      UI.renderTxnList(txns, 'recentTxns', 6, false);
+    } else {
+      console.error('Dashboard recent transactions error:', txnsRes.reason);
+      const recentEl = document.getElementById('recentTxns');
+      if (recentEl) recentEl.innerHTML = '<div class="empty-state">Could not load recent transactions</div>';
+    }
+
+    if (budgetsRes.status === 'fulfilled') {
+      this.renderBudgetAlert(budgets);
+    } else {
+      console.warn('Dashboard budgets error:', budgetsRes.reason);
+    }
+
+    this.loadBurnRate(reqMonth, reqYear);
+    this.loadCashflowForecast();
   },
 
   updateAIStats(summary) {
@@ -81,16 +116,26 @@ export const DashboardModule = {
   },
 
   renderBudgetAlert(budgets) {
-    const over = (budgets || []).filter(b => b.percent >= 100);
+    const period = `${State.year}-${String(State.month).padStart(2, '0')}`;
+    const over = (budgets || []).filter(b => b.percent > 100);
+    const atLimit = (budgets || []).filter(b => b.percent === 100);
     const nearing = (budgets || []).filter(b => b.percent >= 80 && b.percent < 100);
     const items = [
       ...over.map(b => ({
         icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>', level: '',
+        key: `budget_${b.id || b.category}_${period}_over`,
         title: `Over budget: ${b.category}`,
         sub: `Spent ${fmt(b.spent)} of ${fmt(b.monthly_limit)} limit (${b.percent}%)`
       })),
+      ...atLimit.map(b => ({
+        icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>', level: 'warn',
+        key: `budget_${b.id || b.category}_${period}_limit`,
+        title: `At budget limit: ${b.category}`,
+        sub: `Spent ${fmt(b.spent)} of ${fmt(b.monthly_limit)} limit (100%)`
+      })),
       ...nearing.map(b => ({
         icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>', level: 'warn',
+        key: `budget_${b.id || b.category}_${period}_warn`,
         title: `Approaching limit: ${b.category}`,
         sub: `Spent ${fmt(b.spent)} of ${fmt(b.monthly_limit)} limit (${b.percent}%)`
       }))
@@ -148,22 +193,26 @@ export const DashboardModule = {
     }
 
     let totalLiquidity = 0;
-    if (accounts && accounts.length > 0) {
-      totalLiquidity = accounts.reduce((acc, a) => acc + (parseFloat(a.balance) || 0), 0);
+    const activeAccounts = (accounts || []).filter(a => !a.archived);
+    if (activeAccounts.length > 0) {
+      totalLiquidity = activeAccounts.reduce((acc, a) => {
+        const bal = a.base_balance !== undefined && a.base_balance !== null ? a.base_balance : a.balance;
+        return acc + (parseFloat(bal) || 0);
+      }, 0);
     } else {
       totalLiquidity = Math.max(0, summary.balance || 0);
     }
 
     let cushionScore = 0;
-    let cushionMonths = 0;
+    let cushionMonths = null;
     if (expense > 0) {
       cushionMonths = totalLiquidity / expense;
       if (cushionMonths >= 3) cushionScore = 30;
       else if (cushionMonths >= 1) cushionScore = 15 + Math.round(((cushionMonths - 1) / 2) * 15);
       else if (cushionMonths > 0) cushionScore = Math.max(5, Math.round(cushionMonths * 15));
     } else {
-      cushionScore = totalLiquidity > 0 ? 30 : 15;
-      cushionMonths = 3;
+      cushionScore = totalLiquidity > 0 ? 30 : 0;
+      cushionMonths = null;
     }
 
     const totalScore = Math.min(100, Math.max(0, savingsScore + budgetScore + cushionScore));
@@ -227,14 +276,18 @@ export const DashboardModule = {
 
     setHtml('healthMetricCushion', `${cushionScore} <span style="font-size:11px;color:var(--text-tertiary)">/ 30 pts</span>`);
     setStyle('healthBarCushion', 'width', `${(cushionScore / 30) * 100}%`);
-    setHtml('healthDescCushion', `Emergency Runway: <strong>${cushionMonths.toFixed(1)} months</strong> (${fmt(totalLiquidity)} liquid)`);
+    setHtml('healthDescCushion', cushionMonths !== null
+      ? `Emergency Runway: <strong>${cushionMonths.toFixed(1)} months</strong> (${fmt(totalLiquidity)} liquid)`
+      : `Emergency Runway: <strong>Unavailable</strong> (no expenses recorded · ${fmt(totalLiquidity)} liquid)`);
 
     setHtml('healthScoreTip', tipText);
   },
 
-  async loadBurnRate() {
+  async loadBurnRate(reqMonth = State.month, reqYear = State.year) {
+    const reqSeq = ++this._burnReqSeq;
     try {
-      const data = await API.get(`/burnrate?month=${State.month}&year=${State.year}`);
+      const data = await API.get(`/burnrate?month=${reqMonth}&year=${reqYear}`);
+      if (reqSeq !== this._burnReqSeq || reqMonth !== State.month || reqYear !== State.year) return;
       const card = document.getElementById('burnRateCard');
       if (!card) return;
       card.style.display = '';
@@ -263,11 +316,19 @@ export const DashboardModule = {
         if (sub) sub.textContent = projectedSavings >= 0
           ? `Projected surplus of ${fmt(projectedSavings)} if current burn rate continues.`
           : 'Spending within bounds.';
+        if (typeof Notifications !== 'undefined' && Notifications.setBurnRateAlert) {
+          Notifications.setBurnRateAlert([]);
+        }
+        State.burnAlert = '';
       } else if (pace === 'warning') {
         if (badge) { badge.textContent = 'Accelerating'; badge.className = 'burn-pace-badge pace-warning'; }
         if (gauge) { gauge.style.width = '70%'; gauge.style.background = 'var(--accent-coral)'; }
         if (paceVal) paceVal.textContent = 'Pace: Moderate';
         if (sub) sub.textContent = `Burn rate is high. Safe limit is ${fmt(safeDaily)}/day to keep savings positive.`;
+        if (typeof Notifications !== 'undefined' && Notifications.setBurnRateAlert) {
+          Notifications.setBurnRateAlert([]);
+        }
+        State.burnAlert = '';
       } else {
         if (badge) { badge.textContent = 'Over Pace'; badge.className = 'burn-pace-badge pace-danger'; }
         if (gauge) { gauge.style.width = '100%'; gauge.style.background = 'var(--text-danger)'; }
@@ -276,17 +337,20 @@ export const DashboardModule = {
         const msg = `Burn rate alert: projected to overspend by ${fmt(deficit)} this month at current daily pace of ${fmt(dailyRate)}.`;
         if (sub) sub.textContent = msg;
 
+        const period = `${reqYear}-${String(reqMonth).padStart(2, '0')}`;
+        const alertKey = `burn_${period}`;
         const existing = (State.burnAlert || '');
-        if (existing !== msg) {
+        if (existing !== `${alertKey}:${msg}`) {
           if (typeof Notifications !== 'undefined' && Notifications.setBurnRateAlert) {
             Notifications.setBurnRateAlert([{
               icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg>',
               level: 'danger',
+              key: alertKey,
               title: 'High Burn Rate',
               sub: msg
             }]);
           }
-          State.burnAlert = msg;
+          State.burnAlert = `${alertKey}:${msg}`;
         }
       }
     } catch (e) {
@@ -324,10 +388,14 @@ export const DashboardModule = {
   async loadCashflowForecast() {
     const card = document.getElementById('cashflowRadarCard');
     if (!card) return;
+    const reqSeq = ++this._cfReqSeq;
+    const days = State.cashflowDays || 30;
+    const accountId = State.cashflowAccountId || null;
     try {
-      const days = State.cashflowDays || 30;
-      const accountId = State.cashflowAccountId || null;
       const data = await API.getCashflowForecast(days, accountId);
+      if (reqSeq !== this._cfReqSeq || days !== (State.cashflowDays || 30) || accountId !== (State.cashflowAccountId || null)) {
+        return;
+      }
       if (!data) return;
       State.cashflowData = data;
 

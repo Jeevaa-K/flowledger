@@ -124,21 +124,36 @@ export const BudgetsModule = {
     const checks = document.querySelectorAll('.ab-row-check');
     let count = 0;
     let total = 0;
+    let hasInvalid = false;
 
     checks.forEach(chk => {
       const idx = parseInt(chk.dataset.idx);
       const row = document.getElementById(`abRow_${idx}`);
       const input = document.getElementById(`abInput_${idx}`);
-      const val = input ? (parseFloat(input.value) || 0) : 0;
+      const rawVal = input ? parseFloat(input.value) : 0;
+      const valid = Number.isFinite(rawVal) && rawVal > 0;
 
       if (chk.checked) {
         count++;
-        total += val;
+        if (valid) {
+          total += rawVal;
+          input?.classList.remove('is-invalid');
+        } else {
+          hasInvalid = true;
+          input?.classList.add('is-invalid');
+        }
         if (row) row.classList.remove('excluded');
       } else {
+        input?.classList.remove('is-invalid');
         if (row) row.classList.add('excluded');
       }
     });
+
+    const selectAll = document.getElementById('abSelectAll');
+    if (selectAll) {
+      selectAll.checked = checks.length > 0 && count === checks.length;
+      selectAll.indeterminate = count > 0 && count < checks.length;
+    }
 
     const countEl = document.getElementById('abSelectedCount');
     const totalEl = document.getElementById('abSelectedTotal');
@@ -146,7 +161,7 @@ export const BudgetsModule = {
     if (countEl) countEl.textContent = count;
     if (totalEl) totalEl.textContent = fmt(total);
     if (applyBtn) {
-      applyBtn.disabled = (count === 0);
+      applyBtn.disabled = (count === 0 || hasInvalid);
       applyBtn.textContent = `Apply Selected Budgets (${count})`;
     }
   },
@@ -183,18 +198,23 @@ export const BudgetsModule = {
     }
 
     const budgetsToApply = [];
-    checks.forEach(chk => {
+    for (const chk of checks) {
       const idx = parseInt(chk.dataset.idx);
       const s = this._budgetSuggestions[idx];
       const inp = document.getElementById(`abInput_${idx}`);
       const limit = inp ? parseFloat(inp.value) : (s ? s.suggestedLimit : 0);
-      if (s && limit > 0) {
-        budgetsToApply.push({
-          category: s.category,
-          monthly_limit: limit
-        });
+      if (!s || !Number.isFinite(limit) || limit <= 0) {
+        inp?.classList.add('is-invalid');
+        inp?.focus();
+        UI.toast(`Please enter a valid positive limit for ${s ? s.category : 'selected row'}`, 'error');
+        return;
       }
-    });
+      inp?.classList.remove('is-invalid');
+      budgetsToApply.push({
+        category: s.category,
+        monthly_limit: limit
+      });
+    }
 
     const btn = document.getElementById('applyAutoBudgetsBtn');
     if (btn) { btn.disabled = true; btn.textContent = 'Applying...'; }
@@ -217,19 +237,36 @@ export const BudgetsModule = {
     const s = this._budgetSuggestions[idx];
     const inp = document.getElementById(`abInput_${idx}`);
     const limit = inp ? parseFloat(inp.value) : s.suggestedLimit;
-    if (!limit || limit <= 0) {
+    if (!Number.isFinite(limit) || limit <= 0) {
+      inp?.classList.add('is-invalid');
+      inp?.focus();
       UI.toast('Please enter a valid monthly limit', 'error');
       return;
+    }
+    inp?.classList.remove('is-invalid');
+
+    const btn = document.querySelector(`[data-action="apply-single-budget"][data-idx="${idx}"]`);
+    if (btn) {
+      if (btn.disabled) return;
+      btn.disabled = true;
+      btn.dataset.origText = btn.textContent;
+      btn.textContent = 'Saving...';
     }
 
     try {
       await API.post('/budgets', { category: s.category, monthly_limit: limit });
       UI.toast(`Saved budget for ${s.category}: ${fmt(limit)}`, 'success');
-      const prevEl = inp.parentElement?.parentElement?.querySelector('.ab-prev-limit');
+      s.currentLimit = limit;
+      const prevEl = inp?.parentElement?.parentElement?.querySelector('.ab-prev-limit');
       if (prevEl) prevEl.textContent = `Current: ${fmt(limit)}`;
       await this.loadBudgets();
     } catch (e) {
       UI.toast('Failed to save budget: ' + (e.message || 'Error'), 'error');
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = btn.dataset.origText || 'Apply';
+      }
     }
   }
 };
