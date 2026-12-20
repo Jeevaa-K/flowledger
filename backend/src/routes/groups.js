@@ -136,15 +136,16 @@ router.get('/groups/:id', auth, async (req, res) => {
     });
 
     Object.values(memberBalances).forEach(b => {
-      b.net = Number((b.paid - b.share).toFixed(2));
+      b.netCents = Math.round((b.paid - b.share) * 100);
+      b.net = Number((b.netCents / 100).toFixed(2));
     });
 
     const debtors = [];
     const creditors = [];
 
     Object.values(memberBalances).forEach(b => {
-      if (b.net < -0.01) debtors.push({ ...b, amount: Math.abs(b.net) });
-      else if (b.net > 0.01) creditors.push({ ...b, amount: b.net });
+      if (b.netCents < 0) debtors.push({ ...b, cents: Math.abs(b.netCents) });
+      else if (b.netCents > 0) creditors.push({ ...b, cents: b.netCents });
     });
 
     const settlements = [];
@@ -152,21 +153,23 @@ router.get('/groups/:id', auth, async (req, res) => {
     while (i < debtors.length && j < creditors.length) {
       const d = debtors[i];
       const c = creditors[j];
-      const settlementAmount = Math.min(d.amount, c.amount);
+      const settlementCents = Math.min(d.cents, c.cents);
 
-      settlements.push({
-        from_id: d.id,
-        from_name: d.name,
-        to_id: c.id,
-        to_name: c.name,
-        amount: Number(settlementAmount.toFixed(2))
-      });
+      if (settlementCents > 0) {
+        settlements.push({
+          from_id: d.id,
+          from_name: d.name,
+          to_id: c.id,
+          to_name: c.name,
+          amount: Number((settlementCents / 100).toFixed(2))
+        });
+      }
 
-      d.amount -= settlementAmount;
-      c.amount -= settlementAmount;
+      d.cents -= settlementCents;
+      c.cents -= settlementCents;
 
-      if (d.amount < 0.01) i++;
-      if (c.amount < 0.01) j++;
+      if (d.cents <= 0) i++;
+      if (c.cents <= 0) j++;
     }
 
     res.json({
@@ -219,10 +222,14 @@ router.put('/groups/:id/members/:memberId', auth, async (req, res) => {
   try {
     const group = await db.get('SELECT id FROM groups WHERE id=$1 AND user_id=$2', [groupId, req.user.id]);
     if (!group) return res.status(404).json({ error: 'Group not found' });
+    const hasEmail = Object.prototype.hasOwnProperty.call(req.body, 'email');
+    const cleanEmail = hasEmail ? (email && email.trim() ? email.trim() : null) : null;
     const member = await db.get(
-      `UPDATE group_members SET name=COALESCE($1, name), email=COALESCE($2, email)
-       WHERE id=$3 AND group_id=$4 RETURNING *`,
-      [name ? name.trim() : null, email !== undefined ? (email ? email.trim() : null) : null, memberId, groupId]
+      `UPDATE group_members
+       SET name = COALESCE($1, name),
+           email = CASE WHEN $2::boolean THEN $3 ELSE email END
+       WHERE id=$4 AND group_id=$5 RETURNING *`,
+      [name ? name.trim() : null, hasEmail, cleanEmail, memberId, groupId]
     );
     if (!member) return res.status(404).json({ error: 'Member not found in this group' });
     res.json({ success: true, member });
@@ -308,12 +315,17 @@ router.post('/groups/:id/expenses', auth, async (req, res) => {
       }));
     } else {
       let totalSplitPaise = 0;
+      const seenMemberIds = new Set();
       for (const s of splitList) {
         const mid = parsePositiveIntId(s.member_id);
         const sAmt = parseFloat(s.split_amount);
         if (!mid || !validMemberIds.has(mid)) {
           return res.status(400).json({ error: `Member ID ${s.member_id} does not belong to this group` });
         }
+        if (seenMemberIds.has(mid)) {
+          return res.status(400).json({ error: `Duplicate member ID ${mid} in splits; each member may appear only once` });
+        }
+        seenMemberIds.add(mid);
         if (!isValidAmount(sAmt, { allowZero: true })) {
           return res.status(400).json({ error: 'Split amount must be non-negative' });
         }

@@ -33,10 +33,15 @@ router.get('/budgets', auth, async (req, res) => {
         [req.user.id, start, end]
       )
       : [];
-    const spentByCat = new Map((spentRows || []).map(r => [r.category, parseFloat(r.t || 0)]));
+    const spentByCat = new Map();
+    for (const r of (spentRows || [])) {
+      const canon = normalizeCategory(r.category, STANDARD_CATEGORIES, r.category);
+      spentByCat.set(canon, (spentByCat.get(canon) || 0) + parseFloat(r.t || 0));
+    }
 
     const result = budgets.map(b => {
-      const spent = spentByCat.get(b.category) || 0;
+      const canon = normalizeCategory(b.category, STANDARD_CATEGORIES, b.category);
+      const spent = spentByCat.get(canon) || 0;
       const limit = parseFloat(b.monthly_limit || 0);
       return {
         ...b,

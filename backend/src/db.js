@@ -235,6 +235,22 @@ const MIGRATIONS = [
       await client.query(`ALTER TABLE group_splits ADD COLUMN IF NOT EXISTS original_split_amount NUMERIC`);
       await client.query(`ALTER TABLE group_splits ADD COLUMN IF NOT EXISTS original_currency TEXT`);
     }
+  },
+  {
+    version: 3,
+    name: '003_goal_idempotency_and_recurring_anchor',
+    up: async (client) => {
+      await client.query(`CREATE TABLE IF NOT EXISTS goal_savings_requests (
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        goal_id INTEGER NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
+        request_id TEXT NOT NULL,
+        response_json JSONB NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (user_id, request_id)
+      )`);
+      await client.query(`ALTER TABLE recurring ADD COLUMN IF NOT EXISTS anchor_day INTEGER`);
+      await client.query(`UPDATE recurring SET anchor_day = EXTRACT(DAY FROM next_date)::int WHERE anchor_day IS NULL AND next_date IS NOT NULL`);
+    }
   }
 ];
 

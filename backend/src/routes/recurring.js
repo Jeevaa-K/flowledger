@@ -1,6 +1,6 @@
 const express = require('express');
 const { auth } = require('../middleware/auth');
-const { db } = require('../db');
+const { db, withTransaction } = require('../db');
 const {
   safeError,
   sanitizeTags,
@@ -180,11 +180,12 @@ router.post('/recurring', auth, async (req, res) => {
     const origAmt = parseFloat(amount);
     const conv = convertCurrency(origAmt, ruleCurr, userBase);
 
+    const anchorDay = parseInt(next_date.slice(8, 10), 10);
     const row = await db.get(
       `INSERT INTO recurring
-         (user_id,description,amount,type,category,frequency,next_date,account_id,currency,original_amount,original_currency,exchange_rate,tags)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
-      [req.user.id, description.trim(), conv.converted, type, category.trim(), frequency, next_date, accId, ruleCurr, origAmt, ruleCurr, conv.rate, cleanTags]
+         (user_id,description,amount,type,category,frequency,next_date,anchor_day,account_id,currency,original_amount,original_currency,exchange_rate,tags)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,
+      [req.user.id, description.trim(), conv.converted, type, category.trim(), frequency, next_date, anchorDay, accId, ruleCurr, origAmt, ruleCurr, conv.rate, cleanTags]
     );
     res.status(201).json(row);
   } catch (e) { safeError(res, e, 'Create recurring'); }
@@ -247,6 +248,11 @@ router.put('/recurring/:id', auth, async (req, res) => {
       : parseFloat(existing.original_amount ?? existing.amount);
     const conv = convertCurrency(origAmt, curr, userBase);
 
+    const existingNextStr = toDateString(existing.next_date);
+    const newAnchorDay = (next_date && next_date !== existingNextStr)
+      ? parseInt(next_date.slice(8, 10), 10)
+      : (Number(existing.anchor_day) || (existingNextStr ? parseInt(existingNextStr.slice(8, 10), 10) : null));
+
     const row = await db.get(
       `UPDATE recurring SET 
          description = COALESCE($1, description),
@@ -255,14 +261,15 @@ router.put('/recurring/:id', auth, async (req, res) => {
          category = COALESCE($4, category),
          frequency = COALESCE($5, frequency),
          next_date = COALESCE($6, next_date),
-         active = COALESCE($7, active),
-         account_id = $8,
-         currency = $9,
-         original_amount = $10,
-         original_currency = $11,
-         exchange_rate = $12,
-         tags = $13
-       WHERE id=$14 AND user_id=$15 RETURNING *`,
+         anchor_day = COALESCE($7, anchor_day),
+         active = COALESCE($8, active),
+         account_id = $9,
+         currency = $10,
+         original_amount = $11,
+         original_currency = $12,
+         exchange_rate = $13,
+         tags = $14
+       WHERE id=$15 AND user_id=$16 RETURNING *`,
       [
         description !== undefined ? description.trim() : null,
         conv.converted,
@@ -270,6 +277,7 @@ router.put('/recurring/:id', auth, async (req, res) => {
         category ? category.trim() : null,
         frequency || null,
         next_date || null,
+        newAnchorDay,
         active !== undefined ? (active ? 1 : 0) : null,
         accId,
         curr,
@@ -283,6 +291,103 @@ router.put('/recurring/:id', auth, async (req, res) => {
     );
     res.json(row);
   } catch (e) { safeError(res, e, 'Update recurring'); }
+});
+
+// Atomic quick-log of a recurring occurrence + advance next_date (FL-53, FL-54)
+router.post('/recurring/:id/log', auth, async (req, res) => {
+  try {
+    const id = parsePositiveIntId(req.params.id);
+    if (!id) return res.status(400).json({ error: 'Invalid recurring ID' });
+
+    const { date, account_id } = req.body || {};
+    if (date !== undefined && date !== null && date !== '' && !isValidIsoDate(date)) {
+      return res.status(400).json({ error: 'Invalid date (expected YYYY-MM-DD)' });
+    }
+
+    let overrideAccId = null;
+    if (account_id !== undefined && account_id !== null && account_id !== '') {
+      overrideAccId = parsePositiveIntId(account_id);
+      if (!overrideAccId) return res.status(400).json({ error: 'Invalid account_id' });
+    }
+
+    const userBase = normalizeCurrency(req.user?.currency || 'INR').code;
+
+    const result = await withTransaction(async (client) => {
+      const ruleRes = await client.query(
+        'SELECT * FROM recurring WHERE id=$1 AND user_id=$2 FOR UPDATE',
+        [id, req.user.id]
+      );
+      const rule = ruleRes.rows && ruleRes.rows[0];
+      if (!rule) return { status: 404, body: { error: 'Recurring rule not found' } };
+
+      const currentNext = toDateString(rule.next_date);
+      const txDate = (date && String(date).trim()) || currentNext || getUserToday(req.user?.timezone);
+
+      // Prevent duplicate quick-log if next_date has already moved past this occurrence
+      if (currentNext && txDate < currentNext) {
+        return { status: 409, body: { error: 'This occurrence has already been logged or skipped' } };
+      }
+
+      let targetAccountId = overrideAccId || rule.account_id || null;
+      if (targetAccountId) {
+        const accRes = await client.query(
+          'SELECT id FROM accounts WHERE id=$1 AND user_id=$2',
+          [targetAccountId, req.user.id]
+        );
+        if (!accRes.rows || !accRes.rows[0]) {
+          targetAccountId = null;
+        }
+      }
+      if (!targetAccountId) {
+        return { status: 400, body: { error: 'Please select an account for this recurring rule before logging' } };
+      }
+
+      const ruleCurr = normalizeCurrency(rule.original_currency || rule.currency || userBase).code;
+      const origAmt = (rule.original_amount !== null && rule.original_amount !== undefined)
+        ? parseFloat(rule.original_amount)
+        : parseFloat(rule.amount);
+      const storedRate = Number(rule.exchange_rate);
+      const conv = (ruleCurr !== userBase && Number.isFinite(storedRate) && storedRate > 0)
+        ? { converted: Math.round(origAmt * storedRate * 100) / 100, rate: storedRate }
+        : convertCurrency(origAmt, ruleCurr, userBase);
+
+      const txnRes = await client.query(
+        `INSERT INTO transactions
+           (user_id, description, amount, type, category, date, account_id, original_amount, original_currency, exchange_rate, tags)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING *`,
+        [
+          req.user.id,
+          rule.description,
+          conv.converted,
+          rule.type,
+          rule.category,
+          txDate,
+          targetAccountId,
+          origAmt,
+          ruleCurr,
+          conv.rate,
+          rule.tags || []
+        ]
+      );
+
+      let updatedNext = currentNext;
+      if (!currentNext || txDate >= currentNext) {
+        const anchorDay = Number(rule.anchor_day) || (currentNext ? parseInt(currentNext.slice(8, 10), 10) : parseInt(txDate.slice(8, 10), 10));
+        let nextCursor = new Date(`${currentNext || txDate}T00:00:00Z`);
+        let guard = 0;
+        while (nextCursor.toISOString().slice(0, 10) <= txDate && guard < 365) {
+          guard++;
+          nextCursor = addPeriod(nextCursor, rule.frequency, anchorDay);
+        }
+        updatedNext = nextCursor.toISOString().slice(0, 10);
+        await client.query('UPDATE recurring SET next_date=$1 WHERE id=$2 AND user_id=$3', [updatedNext, id, req.user.id]);
+      }
+
+      return { status: 201, body: { transaction: txnRes.rows[0], next_date: updatedNext } };
+    });
+
+    return res.status(result.status).json(result.body);
+  } catch (e) { safeError(res, e, 'Quick log recurring'); }
 });
 
 router.delete('/recurring/:id', auth, async (req, res) => {

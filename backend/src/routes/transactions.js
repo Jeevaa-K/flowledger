@@ -13,8 +13,10 @@ const {
   getMonthDateRange,
   getUserToday,
   getUserYearMonth,
-  buildTransactionFilters
+  buildTransactionFilters,
+  normalizeCategory
 } = require('../utils');
+const { STANDARD_CATEGORIES } = require('../constants/categories');
 const { normalizeCurrency, convertCurrency, isSupportedCurrency } = require('../services/currency');
 const router = express.Router();
 
@@ -154,10 +156,11 @@ router.post('/transactions', auth, async (req, res) => {
       rate = parseFloat(exchange_rate);
     }
 
+    const cleanCat = normalizeCategory(category.trim(), STANDARD_CATEGORIES, category.trim());
     const row = await db.get(
       `INSERT INTO transactions (user_id,description,amount,type,category,date,account_id,tags,notes,original_amount,original_currency,exchange_rate)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
-      [req.user.id, description.trim(), baseAmount, type, category.trim(), date, accId, sanitizeTags(tags), notes ? notes.trim() : null, origAmount, inputCurr.code, rate]
+      [req.user.id, description.trim(), baseAmount, type, cleanCat, date, accId, sanitizeTags(tags), notes ? notes.trim() : null, origAmount, inputCurr.code, rate]
     );
     res.status(201).json(row);
   } catch (e) {
@@ -169,7 +172,7 @@ router.post('/transactions', auth, async (req, res) => {
 // ── Split Transactions (Multiple categories per receipt / bill) ───
 router.post('/transactions/split', auth, async (req, res) => {
   try {
-    const { description, total_amount, type = 'expense', date, account_id, tags = [], splits } = req.body;
+    const { description, total_amount, type = 'expense', date, account_id, tags = [], notes, currency, exchange_rate, splits } = req.body;
     if (!description || total_amount === undefined || !date) {
       return res.status(400).json({ error: 'Description, total amount, and date are required' });
     }
@@ -179,6 +182,12 @@ router.post('/transactions/split', auth, async (req, res) => {
     if (!['income', 'expense'].includes(type)) return res.status(400).json({ error: 'Invalid type' });
     if (!isValidIsoDate(date)) return res.status(400).json({ error: 'Invalid date (expected YYYY-MM-DD)' });
     if (!isValidAmount(total_amount)) return res.status(400).json({ error: 'Invalid total amount' });
+    if (currency !== undefined && currency !== null && currency !== '' && !isSupportedCurrency(currency)) {
+      return res.status(400).json({ error: 'Unsupported currency' });
+    }
+    if (notes !== undefined && notes !== null && (typeof notes !== 'string' || notes.length > 1000)) {
+      return res.status(400).json({ error: 'Notes must be 1000 characters or fewer' });
+    }
     const totalAmt = parseFloat(total_amount);
 
     if (!Array.isArray(splits) || splits.length < 2) {
@@ -188,11 +197,21 @@ router.post('/transactions/split', auth, async (req, res) => {
       return res.status(400).json({ error: 'Split transactions cannot exceed 50 parts' });
     }
 
-    const userBase = normalizeCurrency(req.user?.currency || 'INR');
-    const sym = userBase.symbol;
+    const userRow = await db.get('SELECT currency FROM users WHERE id=$1', [req.user.id]);
+    const userBase = normalizeCurrency(userRow?.currency || req.user?.currency || 'INR');
+    const inputCurr = currency ? normalizeCurrency(currency) : userBase;
+    const sym = inputCurr.symbol;
 
-    // Validate each split part
-    let sumAllocated = 0;
+    if (inputCurr.code !== userBase.code && exchange_rate !== undefined && exchange_rate !== null && exchange_rate !== '') {
+      const parsedRate = parseFloat(exchange_rate);
+      if (!Number.isFinite(parsedRate) || parsedRate <= 0) {
+        return res.status(400).json({ error: 'Invalid exchange rate' });
+      }
+    }
+
+    // Validate each split part in integer minor units (cents)
+    let sumOrigCents = 0;
+    const normalizedParts = [];
     for (const s of splits) {
       if (!s || typeof s !== 'object') {
         return res.status(400).json({ error: 'Each split part must be an object' });
@@ -206,44 +225,83 @@ router.post('/transactions/split', auth, async (req, res) => {
       if (s.note !== undefined && s.note !== null && (typeof s.note !== 'string' || s.note.length > 500)) {
         return res.status(400).json({ error: 'Split part note too long (max 500 chars)' });
       }
-      sumAllocated += parseFloat(s.amount);
+      const origPartAmt = parseFloat(s.amount);
+      const origCents = Math.round(origPartAmt * 100);
+      sumOrigCents += origCents;
+      normalizedParts.push({
+        category: normalizeCategory(s.category.trim(), STANDARD_CATEGORIES, s.category.trim()),
+        origAmt: origCents / 100,
+        origCents,
+        note: s.note ? String(s.note).trim() : ''
+      });
     }
 
-    // Tolerance check (within 0.05 for rounding)
-    if (Math.abs(sumAllocated - totalAmt) > 0.05) {
+    const totalOrigCents = Math.round(totalAmt * 100);
+    if (sumOrigCents !== totalOrigCents) {
       return res.status(400).json({
-        error: `Sum of splits (${sym}${sumAllocated.toFixed(2)}) must equal total amount (${sym}${totalAmt.toFixed(2)})`
+        error: `Sum of splits (${sym}${(sumOrigCents / 100).toFixed(2)}) must exactly equal total amount (${sym}${(totalOrigCents / 100).toFixed(2)})`
       });
+    }
+
+    let rate = 1.0;
+    let totalBaseCents = totalOrigCents;
+    if (inputCurr.code !== userBase.code) {
+      const conv = convertCurrency(totalOrigCents / 100, inputCurr.code, userBase.code, exchange_rate);
+      rate = conv.rate;
+      totalBaseCents = Math.round(conv.converted * 100);
+    }
+
+    // Convert each part deterministically and allocate rounding residuals to largest parts first
+    const partBaseCents = normalizedParts.map(p => Math.round(p.origAmt * rate * 100));
+    let residual = totalBaseCents - partBaseCents.reduce((a, b) => a + b, 0);
+    if (residual !== 0) {
+      const order = normalizedParts
+        .map((p, idx) => ({ idx, cents: p.origCents }))
+        .sort((a, b) => b.cents - a.cents || a.idx - b.idx);
+      const step = residual > 0 ? 1 : -1;
+      let k = 0;
+      while (residual !== 0 && order.length > 0) {
+        const targetIdx = order[k % order.length].idx;
+        if (partBaseCents[targetIdx] + step > 0) {
+          partBaseCents[targetIdx] += step;
+          residual -= step;
+        }
+        k++;
+        if (k > order.length * 100) break;
+      }
     }
 
     const accId = await resolveAccountId(account_id, req.user.id);
     const splitId = 'split_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
     const baseTags = sanitizeTags(['split', ...(Array.isArray(tags) ? tags : [])]);
+    const userNote = notes ? notes.trim() : '';
 
     const createdRows = await withTransaction(async (client) => {
       const rows = [];
-      for (const s of splits) {
-        const partAmt = parseFloat(s.amount);
-        const partNote = s.note ? String(s.note).trim() : '';
-        const partDesc = partNote ? `${description.trim()} (${partNote})` : `${description.trim()} [${s.category.trim()}]`;
-        const partTags = partNote ? sanitizeTags([...baseTags, s.category.toLowerCase().replace(/[^a-z0-9]/g, '')]) : baseTags;
+      for (let i = 0; i < normalizedParts.length; i++) {
+        const s = normalizedParts[i];
+        const partAmtBase = partBaseCents[i] / 100;
+        const partDesc = s.note ? `${description.trim()} (${s.note})` : `${description.trim()} [${s.category}]`;
+        const partTags = s.note ? sanitizeTags([...baseTags, s.category.toLowerCase().replace(/[^a-z0-9]/g, '')]) : baseTags;
+        const combinedNote = s.note || userNote || `Part of split bill "${description.trim()}" (${sym}${(totalOrigCents / 100).toFixed(2)})`;
 
         const insertRes = await client.query(
           `INSERT INTO transactions (user_id, description, amount, type, category, date, account_id, tags, notes, split_id, original_amount, original_currency, exchange_rate)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 1) RETURNING *`,
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING *`,
           [
             req.user.id,
             partDesc.slice(0, 500),
-            partAmt,
+            partAmtBase,
             type,
-            s.category.trim(),
+            s.category,
             date,
             accId,
             partTags,
-            (partNote || `Part of split bill "${description.trim()}" (${sym}${totalAmt})`).slice(0, 1000),
+            combinedNote.slice(0, 1000),
             splitId,
-            partAmt,
-            userBase.code
+            s.origAmt,
+            inputCurr.code,
+            rate
           ]
         );
         rows.push(insertRes.rows[0]);
@@ -254,7 +312,10 @@ router.post('/transactions/split', auth, async (req, res) => {
     res.status(201).json({
       success: true,
       split_id: splitId,
-      total_amount: totalAmt,
+      total_amount: totalBaseCents / 100,
+      original_total_amount: totalOrigCents / 100,
+      original_currency: inputCurr.code,
+      exchange_rate: rate,
       count: createdRows.length,
       transactions: createdRows
     });
@@ -426,17 +487,26 @@ router.post('/transactions/import', auth, async (req, res) => {
 
     const result = await withTransaction(async (client) => {
       let imported = 0, skipped = 0, invalid = 0;
-      for (const t of transactions) {
-        if (!t || typeof t !== 'object') { invalid++; continue; }
-        if (!t.description || typeof t.description !== 'string' || !t.description.trim()) { invalid++; continue; }
-        if (!t.category || typeof t.category !== 'string' || !t.category.trim()) { invalid++; continue; }
-        if (!['income', 'expense'].includes(t.type)) { invalid++; continue; }
-        if (!isValidIsoDate(t.date)) { invalid++; continue; }
-        if (!isValidAmount(t.amount)) { invalid++; continue; }
+      const rejectedRows = [];
+      for (let idx = 0; idx < transactions.length; idx++) {
+        const t = transactions[idx];
+        let reason = null;
+        if (!t || typeof t !== 'object') reason = 'Malformed row';
+        else if (!t.description || typeof t.description !== 'string' || !t.description.trim()) reason = 'Missing description';
+        else if (!t.category || typeof t.category !== 'string' || !t.category.trim()) reason = 'Missing category';
+        else if (!['income', 'expense'].includes(t.type)) reason = 'Invalid type (expected income or expense)';
+        else if (!isValidIsoDate(t.date)) reason = 'Invalid date (expected YYYY-MM-DD)';
+        else if (!isValidAmount(t.amount)) reason = 'Invalid amount (must be > 0)';
+
+        if (reason) {
+          invalid++;
+          rejectedRows.push({ index: idx, reason, row: t });
+          continue;
+        }
 
         const amt = parseFloat(t.amount);
         const description = t.description.trim().slice(0, 500);
-        const category = t.category.trim().slice(0, 60);
+        const category = normalizeCategory(t.category.trim().slice(0, 60), STANDARD_CATEGORIES, t.category.trim().slice(0, 60));
         const key = dupKey(description, amt, t.type, category, t.date);
         const remainingExisting = existingCounts.get(key) || 0;
         if (remainingExisting > 0) {
@@ -452,9 +522,9 @@ router.post('/transactions/import', auth, async (req, res) => {
         );
         imported++;
       }
-      return { imported, skipped, invalid };
+      return { imported, skipped, invalid, rejectedRows };
     });
-    res.json({ success: true, imported: result.imported, skipped: result.skipped, invalid: result.invalid });
+    res.json({ success: true, imported: result.imported, skipped: result.skipped, invalid: result.invalid, rejectedRows: result.rejectedRows });
   } catch (e) {
     if (e?.status) return res.status(e.status).json({ error: e.error });
     safeError(res, e, 'Import transactions');
@@ -466,19 +536,22 @@ router.get('/summary', auth, async (req, res) => {
   try {
     const tz = req.user?.timezone || 'Asia/Kolkata';
     let dateFilter = '';
+    let parsedMonth = null;
     const p = [req.user.id];
     if (req.query.month !== undefined || req.query.year !== undefined) {
-      const parsed = parseMonthYearQuery(req.query, tz);
-      if (parsed.error) return res.status(400).json({ error: parsed.error });
-      const { start, end } = getMonthDateRange(parsed.ym);
+      parsedMonth = parseMonthYearQuery(req.query, tz);
+      if (parsedMonth.error) return res.status(400).json({ error: parsedMonth.error });
+      const { start, end } = getMonthDateRange(parsedMonth.ym);
       dateFilter = `AND date >= $2 AND date <= $3`;
       p.push(start, end);
     }
 
-    const incRow = await db.get(`SELECT COALESCE(SUM(amount),0) as t FROM transactions WHERE user_id=$1 AND type='income' ${dateFilter}`, p);
-    const expRow = await db.get(`SELECT COALESCE(SUM(amount),0) as t FROM transactions WHERE user_id=$1 AND type='expense' ${dateFilter}`, p);
+    const incRow = await db.get(`SELECT COALESCE(SUM(amount),0) as t, COUNT(*)::int as cnt FROM transactions WHERE user_id=$1 AND type='income' ${dateFilter}`, p);
+    const expRow = await db.get(`SELECT COALESCE(SUM(amount),0) as t, COUNT(*)::int as cnt FROM transactions WHERE user_id=$1 AND type='expense' ${dateFilter}`, p);
     const inc = parseFloat(incRow?.t || 0);
     const exp = parseFloat(expRow?.t || 0);
+    const incomeCount = parseInt(incRow?.cnt || 0, 10);
+    const expenseCount = parseInt(expRow?.cnt || 0, 10);
 
     const byCategory = await db.all(
       `SELECT category, SUM(amount) as total, COUNT(*) as count FROM transactions WHERE user_id=$1 AND type='expense' ${dateFilter} GROUP BY category ORDER BY total DESC`, p
@@ -487,13 +560,32 @@ router.get('/summary', auth, async (req, res) => {
       `SELECT date, SUM(amount) as total FROM transactions WHERE user_id=$1 AND type='expense' ${dateFilter} GROUP BY date ORDER BY total DESC LIMIT 7`, p
     );
     const topDays = (topDaysRows || []).map(r => ({ date: toDateString(r.date), total: parseFloat(r.total || 0) }));
-    const monthlyTrend = await db.all(
+    const currentYm = getUserYearMonth(tz);
+    const endYm = (parsedMonth && parsedMonth.ym) ? parsedMonth.ym : currentYm;
+    const [endY, endM] = endYm.split('-').map(Number);
+    const sixMonths = [];
+    for (let i = 0; i < 6; i++) {
+      const d = new Date(Date.UTC(endY, endM - 1 - i, 1));
+      sixMonths.push(`${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`);
+    }
+    const startBound = `${sixMonths[5]}-01`;
+    const endBound = getMonthDateRange(endYm).end;
+    const monthlyTrendRows = await db.all(
       `SELECT TO_CHAR(date,'YYYY-MM') as month,
        SUM(CASE WHEN type='income' THEN amount ELSE 0 END) as income,
        SUM(CASE WHEN type='expense' THEN amount ELSE 0 END) as expense
-       FROM transactions WHERE user_id=$1 GROUP BY TO_CHAR(date,'YYYY-MM') ORDER BY month DESC LIMIT 6`,
-      [req.user.id]
+       FROM transactions WHERE user_id=$1 AND date >= $2 AND date <= $3 GROUP BY TO_CHAR(date,'YYYY-MM') ORDER BY month DESC`,
+      [req.user.id, startBound, endBound]
     );
+    const trendByMonth = new Map((monthlyTrendRows || []).map(r => [r.month, r]));
+    const monthlyTrend = sixMonths.map(ym => {
+      const row = trendByMonth.get(ym);
+      return {
+        month: ym,
+        income: row ? parseFloat(row.income || 0) : 0,
+        expense: row ? parseFloat(row.expense || 0) : 0
+      };
+    });
     // Exclude the partial current month from the 3-month expense forecast average
     const currentMonthStart = `${getUserYearMonth(tz)}-01`;
     let last3 = await db.all(
@@ -510,7 +602,7 @@ router.get('/summary', auth, async (req, res) => {
     }
     const forecastExpense = last3.length ? Math.round(last3.reduce((s, r) => s + parseFloat(r.expense), 0) / last3.length) : 0;
     const savingsRate = inc > 0 ? Number((((inc - exp) / inc) * 100).toFixed(1)) : 0;
-    res.json({ income: inc, expense: exp, balance: inc - exp, savingsRate, byCategory, topDays, monthlyTrend, forecastExpense });
+    res.json({ income: inc, expense: exp, incomeCount, expenseCount, balance: inc - exp, savingsRate, byCategory, topDays, monthlyTrend, forecastExpense });
   } catch (e) { safeError(res, e, 'Summary'); }
 });
 

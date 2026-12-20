@@ -61,7 +61,7 @@ async function processDueRecurring() {
       const nextDateStr = toDateString(r.next_date);
       if (!nextDateStr || nextDateStr > today) continue;
 
-      const anchorDay = parseInt(nextDateStr.slice(8, 10), 10);
+      const anchorDay = Number(r.anchor_day) || parseInt(nextDateStr.slice(8, 10), 10);
 
       let targetAccountId = r.account_id;
       if (!targetAccountId) {
@@ -74,17 +74,21 @@ async function processDueRecurring() {
       const origAmt = (r.original_amount !== null && r.original_amount !== undefined)
         ? parseFloat(r.original_amount)
         : parseFloat(r.amount);
-      const conv = convertCurrency(origAmt, ruleCurr, userBase);
+      const storedRate = Number(r.exchange_rate);
+      const conv = (ruleCurr !== userBase && Number.isFinite(storedRate) && storedRate > 0)
+        ? { converted: Math.round(origAmt * storedRate * 100) / 100, rate: storedRate }
+        : convertCurrency(origAmt, ruleCurr, userBase);
 
       // Wrap all due occurrences + next_date advancement in a single transaction
       // so a partial crash can never duplicate already-posted occurrences.
       await withTransaction(async (client) => {
         const lockedRuleRes = await client.query(
-          'SELECT next_date FROM recurring WHERE id=$1 AND active=1 FOR UPDATE',
+          'SELECT next_date, anchor_day FROM recurring WHERE id=$1 AND active=1 FOR UPDATE',
           [r.id]
         );
         const lockedNext = toDateString(lockedRuleRes.rows[0]?.next_date);
         if (!lockedNext || lockedNext > today) return;
+        const effectiveAnchor = Number(lockedRuleRes.rows[0]?.anchor_day) || anchorDay;
 
         let currentDue = new Date(`${lockedNext}T00:00:00Z`);
         let iterations = 0;
@@ -109,7 +113,7 @@ async function processDueRecurring() {
               r.tags || []
             ]
           );
-          currentDue = addPeriod(currentDue, r.frequency, anchorDay);
+          currentDue = addPeriod(currentDue, r.frequency, effectiveAnchor);
         }
 
         await client.query('UPDATE recurring SET next_date=$1 WHERE id=$2', [currentDue.toISOString().slice(0, 10), r.id]);
