@@ -53,7 +53,7 @@ const Auth = {
       if (demoWrap && data && data.demoEnabled === false) {
         demoWrap.style.display = 'none';
       }
-    } catch (_) {}
+    } catch (_) { }
   },
 
   bindConnectivity() {
@@ -66,15 +66,15 @@ const Auth = {
       if (el) el.addEventListener(event, handler);
     };
 
-    on('loginBtn',    'click',   () => this.login());
-    on('registerBtn', 'click',   () => this.register());
-    on('loginEmail',    'keydown', e => { if (e.key==='Enter') this.login(); });
-    on('loginPassword', 'keydown', e => { if (e.key==='Enter') this.login(); });
-    on('regConfirm',    'keydown', e => { if (e.key==='Enter') this.register(); });
-    on('forgotBtn',     'click',   () => this.forgotPassword());
-    on('forgotEmail',   'keydown', e => { if (e.key==='Enter') this.forgotPassword(); });
-    on('resetBtn',      'click',   () => this.resetPasswordSubmit());
-    on('resetConfirmPassword', 'keydown', e => { if (e.key==='Enter') this.resetPasswordSubmit(); });
+    on('loginBtn', 'click', () => this.login());
+    on('registerBtn', 'click', () => this.register());
+    on('loginEmail', 'keydown', e => { if (e.key === 'Enter') this.login(); });
+    on('loginPassword', 'keydown', e => { if (e.key === 'Enter') this.login(); });
+    on('regConfirm', 'keydown', e => { if (e.key === 'Enter') this.register(); });
+    on('forgotBtn', 'click', () => this.forgotPassword());
+    on('forgotEmail', 'keydown', e => { if (e.key === 'Enter') this.forgotPassword(); });
+    on('resetBtn', 'click', () => this.resetPasswordSubmit());
+    on('resetConfirmPassword', 'keydown', e => { if (e.key === 'Enter') this.resetPasswordSubmit(); });
 
     // Sidebar gear icon → profile, avatar dropdown, auth tabs, password
     // visibility toggles, and the demo-login button all share one
@@ -104,11 +104,11 @@ const Auth = {
       const actionEl = e.target.closest('[data-action]');
       if (!actionEl) return;
       const action = actionEl.dataset.action;
-      if (action === 'auth-tab-login')    this.showTab('login');
+      if (action === 'auth-tab-login') this.showTab('login');
       else if (action === 'auth-tab-register') this.showTab('register');
       else if (action === 'auth-tab-forgot') this.showTab('forgot');
-      else if (action === 'toggle-pwd')   this.togglePwd(actionEl.dataset.target);
-      else if (action === 'try-demo')     this.tryDemo();
+      else if (action === 'toggle-pwd') this.togglePwd(actionEl.dataset.target);
+      else if (action === 'try-demo') this.tryDemo();
     });
 
     // Dropdown items
@@ -120,17 +120,17 @@ const Auth = {
       document.getElementById('avatarDropdown').classList.remove('show');
       this.promptLogout();
     });
-    on('logoutBtn',           'click', () => this.promptLogout());
-    on('cancelLogoutBtn',     'click', () => this.closeLogoutModal());
-    on('confirmLogoutBtn',    'click', () => this.logout());
-    on('logoutModal',         'click', e => { if (e.target.id === 'logoutModal') this.closeLogoutModal(); });
-    on('closeProfileModal',   'click', () => document.getElementById('profileModal').classList.remove('open'));
-    on('saveProfileBtn',      'click', () => this.saveProfile());
-    on('changePasswordBtn',   'click', () => this.changePassword());
-    on('deleteAccountBtn',    'click', () => this.openDeleteAccountModal());
+    on('logoutBtn', 'click', () => this.promptLogout());
+    on('cancelLogoutBtn', 'click', () => this.closeLogoutModal());
+    on('confirmLogoutBtn', 'click', () => this.logout());
+    on('logoutModal', 'click', e => { if (e.target.id === 'logoutModal') this.closeLogoutModal(); });
+    on('closeProfileModal', 'click', () => document.getElementById('profileModal').classList.remove('open'));
+    on('saveProfileBtn', 'click', () => this.saveProfile());
+    on('changePasswordBtn', 'click', () => this.changePassword());
+    on('deleteAccountBtn', 'click', () => this.openDeleteAccountModal());
     on('closeDeleteAccountModal', 'click', () => this.closeDeleteAccountModal());
-    on('cancelDeleteAccountBtn',  'click', () => this.closeDeleteAccountModal());
-    on('finalDeleteAccountBtn',   'click', () => this.submitDeleteAccount());
+    on('cancelDeleteAccountBtn', 'click', () => this.closeDeleteAccountModal());
+    on('finalDeleteAccountBtn', 'click', () => this.submitDeleteAccount());
 
     // Real-time verification listeners for Account Deletion
     const phraseInput = document.getElementById('confirmDeletePhrase');
@@ -163,10 +163,10 @@ const Auth = {
 
   showTab(tab) {
     const el = (id) => document.getElementById(id);
-    if (el('formLogin'))    el('formLogin').style.display    = tab === 'login'    ? 'block' : 'none';
+    if (el('formLogin')) el('formLogin').style.display = tab === 'login' ? 'block' : 'none';
     if (el('formRegister')) el('formRegister').style.display = tab === 'register' ? 'block' : 'none';
-    if (el('formForgot'))   el('formForgot').style.display   = tab === 'forgot'   ? 'block' : 'none';
-    if (el('formReset'))    el('formReset').style.display    = tab === 'reset'    ? 'block' : 'none';
+    if (el('formForgot')) el('formForgot').style.display = tab === 'forgot' ? 'block' : 'none';
+    if (el('formReset')) el('formReset').style.display = tab === 'reset' ? 'block' : 'none';
 
     const tabsRow = document.querySelector('.auth-tabs');
     if (tabsRow) tabsRow.style.display = (tab === 'forgot' || tab === 'reset') ? 'none' : 'grid';
@@ -268,7 +268,7 @@ const Auth = {
   },
 
   async login() {
-    const email    = document.getElementById('loginEmail').value.trim();
+    const email = document.getElementById('loginEmail').value.trim();
     const password = document.getElementById('loginPassword').value;
     this.setError('loginError', '');
     if (!email || !password) { this.setError('loginError', 'Please fill in all fields'); return; }
@@ -285,20 +285,20 @@ const Auth = {
       // user's dashboard/chat DOM on screen under the new login.
       // Reloading guarantees a clean slate every time, matching logout().
       window.location.reload();
-    } catch(e) {
+    } catch (e) {
       this.setError('loginError', e.message.replace(/^\d+:\s*/, ''));
       btn.textContent = 'Login →'; btn.disabled = false;
     }
   },
 
   async register() {
-    const name     = document.getElementById('regName').value.trim();
-    const email    = document.getElementById('regEmail').value.trim();
+    const name = document.getElementById('regName').value.trim();
+    const email = document.getElementById('regEmail').value.trim();
     const password = document.getElementById('regPassword').value;
-    const confirm  = document.getElementById('regConfirm').value;
+    const confirm = document.getElementById('regConfirm').value;
     this.setError('registerError', '');
     if (!name || !email || !password) { this.setError('registerError', 'Please fill in all fields'); return; }
-    if (password !== confirm)          { this.setError('registerError', 'Passwords do not match'); return; }
+    if (password !== confirm) { this.setError('registerError', 'Passwords do not match'); return; }
     if (password.length < 8) {
       this.setError('registerError', 'Password must be at least 8 characters');
       return;
@@ -315,7 +315,7 @@ const Auth = {
       // See the comment in login() above — reload guarantees no stale
       // App/DOM state from an earlier session leaks into this new one.
       window.location.reload();
-    } catch(e) {
+    } catch (e) {
       this.setError('registerError', e.message.replace(/^\d+:\s*/, ''));
       btn.textContent = 'Create Account →'; btn.disabled = false;
     }
@@ -342,12 +342,12 @@ const Auth = {
     const el = (id) => document.getElementById(id);
     const initial = (user.name || 'U').charAt(0).toUpperCase();
     if (el('userAvatar')) el('userAvatar').textContent = initial;
-    if (el('userName'))   el('userName').textContent   = user.name;
-    if (el('userEmail'))  el('userEmail').textContent  = user.email;
+    if (el('userName')) el('userName').textContent = user.name;
+    if (el('userEmail')) el('userEmail').textContent = user.email;
     // Also update dropdown
     if (el('avAvatar')) el('avAvatar').textContent = initial;
-    if (el('avName'))   el('avName').textContent   = user.name;
-    if (el('avEmail'))  el('avEmail').textContent  = user.email;
+    if (el('avName')) el('avName').textContent = user.name;
+    if (el('avEmail')) el('avEmail').textContent = user.email;
     localStorage.setItem('fl_user', JSON.stringify(user));
     // Only start the app AFTER auth is confirmed
     if (typeof App !== 'undefined' && !App._started) {
@@ -372,7 +372,7 @@ const Auth = {
       btn.disabled = true;
       btn.textContent = 'Logging out...';
     }
-    try { await API.post('/auth/logout'); } catch {}
+    try { await API.post('/auth/logout'); } catch { }
     await API.clearToken();
     localStorage.removeItem('fl_user');
     localStorage.removeItem('fl_remember');
@@ -381,7 +381,7 @@ const Auth = {
         for (const k of await caches.keys()) {
           await caches.delete(k);
         }
-      } catch (_) {}
+      } catch (_) { }
     }
     window.location.reload();
   },
@@ -392,8 +392,8 @@ const Auth = {
       const stored = JSON.parse(localStorage.getItem('fl_user') || '{}');
       const isDemo = Boolean(stored.is_demo || stored.email?.toLowerCase() === 'demo@flowledger.app');
       const set = (id, val) => { const el = document.getElementById(id); if (el) el.value = val; };
-      set('profileName',     stored.name  || '');
-      set('profileEmail',    stored.email || '');
+      set('profileName', stored.name || '');
+      set('profileEmail', stored.email || '');
       set('profileCurrency', stored.currency || '₹');
       // AI consent toggle
       const consentEl = document.getElementById('profileAiConsent');
@@ -421,7 +421,7 @@ const Auth = {
       const infoPanel = document.getElementById('ptab-info');
       if (infoPanel) infoPanel.style.display = 'block';
       document.getElementById('profileModal')?.classList.add('open');
-    } catch(e) { console.error('openProfile error:', e); }
+    } catch (e) { console.error('openProfile error:', e); }
   },
 
   async saveProfile() {
@@ -434,8 +434,8 @@ const Auth = {
     const currEl = document.getElementById('profileCurrency');
     const consentEl = document.getElementById('profileAiConsent');
     if (!nameEl || !currEl) { UI.toast('Something went wrong loading the form', 'error'); return; }
-    const name       = nameEl.value.trim();
-    const currency   = currEl.value;
+    const name = nameEl.value.trim();
+    const currency = currEl.value;
     const ai_consent = consentEl ? consentEl.checked : false;
     if (!name) { UI.toast('Name cannot be empty', 'error'); return; }
     try {
@@ -460,14 +460,14 @@ const Auth = {
         if (typeof ReportsModule !== 'undefined') {
           const empty = document.getElementById('auditEmptyState');
           if (empty) empty.style.display = 'flex';
-          ['auditKpiRow','auditScoreRow','auditAiCard','auditGrid','auditDownloadCard'].forEach(id => {
+          ['auditKpiRow', 'auditScoreRow', 'auditAiCard', 'auditGrid', 'auditDownloadCard'].forEach(id => {
             const el = document.getElementById(id);
             if (el) el.style.display = 'none';
           });
         }
         await Promise.allSettled(reloads);
       }
-    } catch(e) { UI.toast(e.message.replace(/^\d+:\s*/,''), 'error'); }
+    } catch (e) { UI.toast(e.message.replace(/^\d+:\s*/, ''), 'error'); }
   },
 
   async changePassword() {
@@ -481,19 +481,19 @@ const Auth = {
     const confEl = document.getElementById('confirmPwd');
     if (!curEl || !newEl || !confEl) { UI.toast('Something went wrong loading the form', 'error'); return; }
     const current = curEl.value;
-    const newPwd  = newEl.value;
+    const newPwd = newEl.value;
     const confirm = confEl.value;
     if (!current || !newPwd) { UI.toast('Please fill in all fields', 'error'); return; }
-    if (newPwd !== confirm)  { UI.toast('Passwords do not match', 'error'); return; }
-    if (newPwd.length < 8)   { UI.toast('Password must be at least 8 characters', 'error'); return; }
+    if (newPwd !== confirm) { UI.toast('Passwords do not match', 'error'); return; }
+    if (newPwd.length < 8) { UI.toast('Password must be at least 8 characters', 'error'); return; }
     if (!/[a-zA-Z]/.test(newPwd) || !/\d/.test(newPwd)) { UI.toast('Password must contain at least one letter and one number', 'error'); return; }
     if (new TextEncoder().encode(newPwd).length > 72) { UI.toast('Password must be 72 bytes or fewer', 'error'); return; }
     try {
-      await API.put('/auth/password', { currentPassword:current, newPassword:newPwd });
-      ['currentPwd','newPwd','confirmPwd'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
+      await API.put('/auth/password', { currentPassword: current, newPassword: newPwd });
+      ['currentPwd', 'newPwd', 'confirmPwd'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
       document.getElementById('profileModal')?.classList.remove('open');
       UI.toast('Password changed', 'success');
-    } catch(e) { UI.toast(e.message.replace(/^\d+:\s*/,''), 'error'); }
+    } catch (e) { UI.toast(e.message.replace(/^\d+:\s*/, ''), 'error'); }
   },
 
   openDeleteAccountModal() {
@@ -543,7 +543,7 @@ const Auth = {
     try {
       const u = JSON.parse(localStorage.getItem('fl_user') || '{}');
       userEmail = (u.email || '').toLowerCase();
-    } catch {}
+    } catch { }
 
     const isMatch = val.toUpperCase() === 'DELETE' || (userEmail && val.toLowerCase() === userEmail);
     const hasPwd = pwdInput ? pwdInput.value.length >= 1 : true;
@@ -574,7 +574,7 @@ const Auth = {
     try {
       const u = JSON.parse(localStorage.getItem('fl_user') || '{}');
       userEmail = (u.email || '').toLowerCase();
-    } catch {}
+    } catch { }
 
     if (phrase?.toUpperCase() !== 'DELETE' && (!userEmail || phrase?.toLowerCase() !== userEmail)) {
       UI.toast('Please type DELETE to verify', 'error');
@@ -593,7 +593,7 @@ const Auth = {
 
     try {
       await API.del('/auth/account', { password });
-      
+
       this.closeDeleteAccountModal();
       UI.toast('Account permanently deleted. Goodbye!', 'success', 3500);
 
