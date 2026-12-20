@@ -239,6 +239,7 @@ const UI = {
 
   openAddModal(txn=null) {
     const isEdit = Boolean(txn && txn.id);
+    const isSplitPart = Boolean(isEdit && txn.split_id);
     this.editId = isEdit ? txn.id : null;
     this.setSplitMode(false);
     const toggleBtn = document.getElementById('btnToggleSplit');
@@ -246,10 +247,11 @@ const UI = {
 
     const set = (id, val) => { const el = document.getElementById(id); if (el) el.value = val; };
     const title = document.getElementById('modalTitle');
-    if (title) title.textContent = isEdit ? 'Edit Transaction' : 'Add Transaction';
+    if (title) title.textContent = isSplitPart ? 'Edit Split Part (Single Entry)' : (isEdit ? 'Edit Transaction' : 'Add Transaction');
     const saveBtn = document.getElementById('saveTxnBtn');
     if (saveBtn) saveBtn.textContent = isEdit ? 'Update Transaction' : 'Save Transaction';
     set('txnDesc',   txn ? txn.description : '');
+    set('txnNotes',  txn ? (txn.notes || '') : '');
 
     // Currency setup
     const baseCode = normalizeCurrCode(currentCurrency());
@@ -264,12 +266,31 @@ const UI = {
     const fxEditRow = document.getElementById('fxRateEditRow');
     if (fxEditRow) fxEditRow.style.display = 'none';
 
-    set('txnDate',   txn ? txn.date : new Date().toISOString().slice(0,10));
+    const localToday = typeof getLocalDateString === 'function' ? getLocalDateString() : new Date().toLocaleDateString('en-CA');
+    set('txnDate',   txn ? txn.date : localToday);
     const targetType = txn ? txn.type : 'income';
     this.setType(targetType);
     this.buildCatPicker(targetType, txn ? txn.category : null);
     const accSel = document.getElementById('txnAccount');
-    if (accSel && txn?.account_id) accSel.value = txn.account_id;
+    if (accSel) {
+      if (isEdit) {
+        if (txn.account_id) {
+          const valStr = String(txn.account_id);
+          if (![...accSel.options].some(o => o.value === valStr)) {
+            const archOpt = document.createElement('option');
+            archOpt.value = valStr;
+            archOpt.textContent = `Archived Account (#${valStr})`;
+            accSel.appendChild(archOpt);
+          }
+          accSel.value = valStr;
+        } else {
+          accSel.value = '';
+        }
+      } else {
+        const firstReal = [...accSel.options].find(o => o.value !== '');
+        accSel.value = firstReal ? firstReal.value : '';
+      }
+    }
     Tags.setPills(txn?.tags || []);
     if (typeof App !== 'undefined' && App.updateFxPreview) App.updateFxPreview();
     document.getElementById('addModal')?.classList.add('open');
@@ -368,15 +389,15 @@ const UI = {
 
     if (idEl) idEl.value = goal.id;
     if (amtEl) amtEl.value = '';
-    if (dateEl) dateEl.value = new Date().toISOString().slice(0, 10);
+    if (dateEl) dateEl.value = typeof getLocalDateString === 'function' ? getLocalDateString() : new Date().toLocaleDateString('en-CA');
     if (noteEl) noteEl.value = `Savings deposit: ${goal.name}`;
     if (logCheck) logCheck.checked = true;
 
-    // Populate Account select with balances
+    // Populate Account select with balances in each account's native currency
     const accSel = document.getElementById('asSourceAccount');
     if (accSel && typeof State !== 'undefined' && Array.isArray(State.accounts)) {
       const active = State.accounts.filter(a => !a.archived);
-      let opts = active.map(a => `<option value="${a.id}">${escapeHtml(a.name)} (${fmt(a.balance || 0)})</option>`).join('');
+      let opts = active.map(a => `<option value="${a.id}">${escapeHtml(a.name)} (${fmt(a.balance || 0, a.currency)})</option>`).join('');
       opts += '<option value="">(None - Don\'t change account balance)</option>';
       accSel.innerHTML = opts;
     }
@@ -489,24 +510,29 @@ const UI = {
     const active = accounts.filter(a => !a.archived);
     const opts = active.map(a => `<option value="${a.id}" data-currency="${a.currency || ''}">${escapeHtml(a.name)}${a.currency ? ` (${escapeHtml(a.currency)})` : ''}</option>`).join('');
 
+    const preserveSelect = (sel, html, defaultToFirst = false) => {
+      if (!sel) return;
+      const prev = sel.value;
+      sel.innerHTML = html;
+      if (prev && [...sel.options].some(o => o.value === prev)) {
+        sel.value = prev;
+      } else if (defaultToFirst && active.length) {
+        sel.value = String(active[0].id);
+      }
+    };
+
     const txnSel = document.getElementById('txnAccount');
-    if (txnSel) txnSel.innerHTML = opts || '<option value="">No accounts yet</option>';
+    preserveSelect(txnSel, '<option value="">Unassigned (No Account)</option>' + opts, true);
 
     const importSel = document.getElementById('importAccount');
-    if (importSel) importSel.innerHTML = opts || '<option value="">No accounts yet</option>';
+    preserveSelect(importSel, opts || '<option value="">No accounts yet</option>', true);
 
     const filterSel = document.getElementById('filterAccount');
-    if (filterSel) {
-      const current = filterSel.value;
-      filterSel.innerHTML = '<option value="">All Accounts</option>' + opts;
-      if ([...filterSel.options].some(o => o.value === current)) filterSel.value = current;
-    }
+    preserveSelect(filterSel, '<option value="">All Accounts</option>' + opts, false);
 
     const asSel = document.getElementById('asSourceAccount');
-    if (asSel) {
-      const asOpts = active.map(a => `<option value="${a.id}">${escapeHtml(a.name)} (${fmt(a.balance || 0)})</option>`).join('');
-      asSel.innerHTML = asOpts + '<option value="">(None - Don\'t change account balance)</option>';
-    }
+    const asOpts = active.map(a => `<option value="${a.id}">${escapeHtml(a.name)} (${fmt(a.balance || 0, a.currency)})</option>`).join('');
+    preserveSelect(asSel, asOpts + '<option value="">(None - Don\'t change account balance)</option>', false);
   },
 
   renderAccounts(accounts) {
@@ -814,3 +840,7 @@ const UI = {
     }).join('');
   }
 };
+
+if (typeof window !== 'undefined') {
+  window.UI = UI;
+}

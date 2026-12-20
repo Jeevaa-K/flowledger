@@ -109,10 +109,15 @@ export const App = {
     document.querySelectorAll('.nav-item[data-page]').forEach(btn => {
       btn.addEventListener('click', () => {
         this.navigate(btn.dataset.page);
-        const sidebar = document.getElementById('sidebar');
-        const overlay = document.getElementById('sidebarOverlay');
-        if (sidebar) sidebar.classList.remove('open');
-        if (overlay) overlay.classList.remove('show');
+        if (typeof this.closeMobileSidebar === 'function') {
+          this.closeMobileSidebar();
+        } else {
+          const sidebar = document.getElementById('sidebar');
+          const overlay = document.getElementById('sidebarOverlay');
+          if (sidebar) sidebar.classList.remove('open');
+          if (overlay) overlay.classList.remove('show');
+          document.getElementById('hamburger')?.setAttribute('aria-expanded', 'false');
+        }
       });
     });
     this.on('prevMonth', 'click', () => {
@@ -134,7 +139,7 @@ export const App = {
     document.querySelectorAll('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.page === page));
     document.querySelectorAll('.page').forEach(p => p.classList.toggle('active', p.id === `page-${page}`));
     if (page === 'dashboard') await this.loadDashboard();
-    else if (page === 'transactions') await this.loadTransactions();
+    else if (page === 'transactions') await this.loadTransactions(this.getTxnActiveFilters ? this.getTxnActiveFilters() : {});
     else if (page === 'accounts') await this.loadAccounts(true);
     else if (page === 'budgets') await this.loadBudgets();
     else if (page === 'analytics') await this.loadAnalytics();
@@ -163,31 +168,60 @@ export const App = {
     if (!input) return;
     let resultsEl = null;
     let debounceTimer = null;
+    let searchSeq = 0;
+
+    const showBox = (html) => {
+      if (resultsEl) resultsEl.remove();
+      resultsEl = document.createElement('div');
+      resultsEl.className = 'search-results';
+      resultsEl.innerHTML = html;
+      wrap.appendChild(resultsEl);
+      return resultsEl;
+    };
+
+    const runSearch = async (q) => {
+      const reqId = ++searchSeq;
+      showBox('<div class="search-item" style="justify-content:center;color:var(--text-tertiary)">Searching...</div>');
+      try {
+        const data = await API.get(`/transactions?search=${encodeURIComponent(q)}&limit=6`);
+        if (reqId !== searchSeq || input.value.trim() !== q) return;
+        const matches = Array.isArray(data) ? data : (data.transactions || []);
+        if (!matches.length) {
+          showBox(`<div class="search-item" style="justify-content:center;color:var(--text-tertiary)">No transactions found for "${escapeHtml(q)}"</div>`);
+          return;
+        }
+        showBox(matches.map(t => `
+          <div class="search-item" role="button" tabindex="0" data-action="goto-transactions" data-id="${t.id}" data-search="${escapeHtml(q)}">
+            <div style="width:8px;height:8px;border-radius:50%;background:${Charts.getCatColor(t.category)};flex-shrink:0"></div>
+            <div style="flex:1;min-width:0">
+              <div style="font-size:13px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(t.description)}</div>
+              <div style="font-size:11px;color:#A79C8C">${escapeHtml(t.category)} · ${escapeHtml(t.date)}</div>
+            </div>
+            <div style="font-size:13px;font-family:'JetBrains Mono',monospace;color:${t.type === 'income' ? '#3E6154' : '#A6402F'}">${t.type === 'income' ? '+' : '-'}${fmt(t.amount)}</div>
+          </div>`).join(''));
+      } catch {
+        if (reqId !== searchSeq || input.value.trim() !== q) return;
+        const box = showBox('<div class="search-item" style="justify-content:space-between;color:var(--expense)"><span>Search failed</span><button type="button" class="btn-secondary search-retry-btn" style="font-size:11px;padding:2px 8px">Retry</button></div>');
+        box.querySelector('.search-retry-btn')?.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          runSearch(q);
+        });
+      }
+    };
+
     input.addEventListener('input', () => {
       const q = input.value.trim();
       if (resultsEl) { resultsEl.remove(); resultsEl = null; }
       clearTimeout(debounceTimer);
+      searchSeq++;
       if (q.length < 2) return;
-      debounceTimer = setTimeout(async () => {
-        try {
-          const data = await API.get(`/transactions?search=${encodeURIComponent(q)}&limit=6`);
-          const matches = Array.isArray(data) ? data : (data.transactions || []);
-          if (!matches.length || input.value.trim() !== q) return;
-          if (resultsEl) { resultsEl.remove(); resultsEl = null; }
-          resultsEl = document.createElement('div');
-          resultsEl.className = 'search-results';
-          resultsEl.innerHTML = matches.map(t => `
-            <div class="search-item" data-action="goto-transactions">
-              <div style="width:8px;height:8px;border-radius:50%;background:${Charts.getCatColor(t.category)};flex-shrink:0"></div>
-              <div style="flex:1;min-width:0">
-                <div style="font-size:13px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(t.description)}</div>
-                <div style="font-size:11px;color:#A79C8C">${escapeHtml(t.category)} · ${escapeHtml(t.date)}</div>
-              </div>
-              <div style="font-size:13px;font-family:'JetBrains Mono',monospace;color:${t.type === 'income' ? '#3E6154' : '#A6402F'}">${t.type === 'income' ? '+' : '-'}${fmt(t.amount)}</div>
-            </div>`).join('');
-          wrap.appendChild(resultsEl);
-        } catch { }
-      }, 300);
+      debounceTimer = setTimeout(() => runSearch(q), 300);
+    });
+    wrap?.addEventListener('keydown', e => {
+      if (e.key === 'Enter' && e.target.classList?.contains('search-item')) {
+        e.preventDefault();
+        e.target.click();
+      }
     });
     document.addEventListener('click', e => {
       if (!wrap?.contains(e.target) && resultsEl) { resultsEl.remove(); resultsEl = null; }
@@ -318,7 +352,16 @@ export const App = {
       else if (a === 'del-recurring') {
         if (typeof Recurring !== 'undefined' && Recurring.delete) Recurring.delete(id);
       }
-      else if (a === 'goto-transactions') this.navigate('transactions');
+      else if (a === 'goto-transactions') {
+        document.querySelector('.search-results')?.remove();
+        const searchQ = t.dataset.search;
+        const liveInput = document.getElementById('txnLiveSearch');
+        if (searchQ && liveInput) liveInput.value = searchQ;
+        await this.navigate('transactions');
+        if (id && typeof this.editTxn === 'function') {
+          this.editTxn(id);
+        }
+      }
       else if (a === 'goto-budgets') {
         document.getElementById('notifDropdown')?.classList.remove('show');
         this.navigate('budgets');

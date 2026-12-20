@@ -121,7 +121,7 @@ describe('Demo seed & recurring job', () => {
     ]);
 
     db.run.mockImplementation(async (sql) => {
-      if (sql.includes('SELECT next_date FROM recurring')) {
+      if (sql.includes('SELECT next_date')) {
         return { rows: [{ next_date: '2026-05-01' }] };
       }
       return { rows: [] };
@@ -164,8 +164,8 @@ describe('Demo seed & recurring job', () => {
     db.get.mockImplementationOnce(async (sql, params) => ({
       id: 7,
       amount: params[1],
-      currency: params[8],
-      original_currency: params[10]
+      currency: params[9],
+      original_currency: params[11]
     }));
 
     const req = {

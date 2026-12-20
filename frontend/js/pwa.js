@@ -52,34 +52,20 @@
   });
 
   // 4. Online / Offline status monitoring
-  window.addEventListener('offline', async () => {
+  window.addEventListener('offline', () => {
     if (window.UI && typeof window.UI.toast === 'function') {
-      let hasCachedData = false;
-      try {
-        if ('caches' in window) {
-          const cacheKeys = await caches.keys();
-          for (const key of cacheKeys) {
-            const cache = await caches.open(key);
-            const requests = await cache.keys();
-            if (requests.some(r => r.url.includes('/api/'))) {
-              hasCachedData = true;
-              break;
-            }
-          }
-        }
-      } catch (_) {}
-
-      if (hasCachedData) {
-        window.UI.toast('You are offline. Cached data is available.', 'warning');
-      } else {
-        window.UI.toast('You are offline. Check your internet connection.', 'warning');
-      }
+      window.UI.toast("You're offline — app shell is available, but changes cannot be saved until you reconnect.", 'warning', 5000);
     }
   });
 
-  window.addEventListener('online', () => {
+  window.addEventListener('online', async () => {
     if (window.UI && typeof window.UI.toast === 'function') {
-      window.UI.toast('Back online! Syncing...', 'success');
+      window.UI.toast('Connection restored', 'success');
+    }
+    if (window.App && typeof window.App.loadDashboard === 'function' && localStorage.getItem('fl_user')) {
+      try {
+        await window.App.loadDashboard();
+      } catch (_) {}
     }
   });
 

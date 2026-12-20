@@ -41,6 +41,13 @@ export const Tags = {
     });
   },
 
+  commitPending() {
+    const input = document.getElementById('tagInput');
+    if (input && input.value && input.value.trim()) {
+      this.addPill(input.value);
+    }
+  },
+
   populateFilterSelect() {
     const sel = document.getElementById('filterTag');
     if (!sel) return;

@@ -66,16 +66,22 @@ export const ProfileModule = {
     }
   },
 
+  closeMobileSidebar() {
+    document.getElementById('sidebar')?.classList.remove('open');
+    document.getElementById('sidebarOverlay')?.classList.remove('show');
+    document.getElementById('hamburger')?.setAttribute('aria-expanded', 'false');
+  },
+
   bindMobile() {
     const hb = document.getElementById('hamburger');
     const sb = document.getElementById('sidebar');
     const ov = document.getElementById('sidebarOverlay');
     hb?.addEventListener('click', () => {
       const open = sb?.classList.toggle('open');
-      ov?.classList.toggle('show');
+      ov?.classList.toggle('show', open);
       hb?.setAttribute('aria-expanded', open ? 'true' : 'false');
     });
-    ov?.addEventListener('click', () => { sb?.classList.remove('open'); ov?.classList.remove('show'); });
+    ov?.addEventListener('click', () => this.closeMobileSidebar());
   },
 
   bindTheme() {
@@ -131,7 +137,15 @@ export const ProfileModule = {
         if (s) { s.focus(); s.select(); }
       }
       if (e.key === 'Escape') {
-        document.querySelectorAll('.modal-overlay.open, .modal.open').forEach(m => m.classList.remove('open'));
+        const openModals = [...document.querySelectorAll('.modal-overlay.open, .modal.open')];
+        const top = openModals[openModals.length - 1];
+        if (top) {
+          if (top.id === 'addModal' && typeof UI !== 'undefined' && UI.closeAddModal) UI.closeAddModal();
+          else if (top.id === 'budgetModal' && typeof UI !== 'undefined' && UI.closeBudgetModal) UI.closeBudgetModal();
+          else if (top.id === 'addSavingsModal' && typeof UI !== 'undefined' && UI.closeAddSavingsModal) UI.closeAddSavingsModal();
+          else if (top.id === 'goalModal' && typeof UI !== 'undefined' && UI.closeGoalModal) UI.closeGoalModal();
+          else top.classList.remove('open');
+        }
       }
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'T') {
         e.preventDefault();
@@ -271,8 +285,11 @@ export const ProfileModule = {
       ? parseFloat(customRateEl.value)
       : null;
 
+    const reqSeq = (this._fxPreviewSeq = (this._fxPreviewSeq || 0) + 1);
     try {
       const res = await API.convertCurrency(amount, selectedCurr, baseCurrCode, customRate);
+      if (reqSeq !== this._fxPreviewSeq) return;
+      if ((parseFloat(amtEl.value) || 0) !== amount || (currEl.value || baseCurrCode) !== selectedCurr) return;
       if (res && res.converted !== undefined) {
         const baseSym = getCurrencySymbol(baseCurrCode);
         previewText.textContent = `≈ ${baseSym}${res.converted.toLocaleString(CURRENCY_LOCALE[baseSym]||'en-IN')} (1 ${selectedCurr} = ${baseSym}${res.rate})`;
@@ -281,6 +298,9 @@ export const ProfileModule = {
         }
       }
     } catch (e) {
+      if (reqSeq === this._fxPreviewSeq) {
+        previewText.textContent = 'Conversion preview unavailable';
+      }
       console.warn('FX preview error:', e);
     }
   },

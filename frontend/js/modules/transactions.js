@@ -1,10 +1,13 @@
 import { State } from './state.js';
 
 export const TransactionsModule = {
+  _txnReqSeq: 0,
+
   async loadTransactions(filters = {}, resetPage = true) {
     const list = document.getElementById('allTxns');
     list?.classList.add('is-fetching');
     if (resetPage) State.txnPage = 1;
+    const reqSeq = ++this._txnReqSeq;
     try {
       const qs = new URLSearchParams();
       if (filters.type) qs.set('type', filters.type);
@@ -20,14 +23,25 @@ export const TransactionsModule = {
       qs.set('limit', State.txnPageSize);
       qs.set('page', State.txnPage);
       const { data: txns, total } = await API.getWithCount('/transactions?' + qs);
+      if (reqSeq !== this._txnReqSeq) return;
+
+      const totalPages = Math.max(Math.ceil(total / State.txnPageSize), 1);
+      if (State.txnPage > totalPages && total > 0) {
+        State.txnPage = totalPages;
+        return this.loadTransactions(filters, false);
+      }
+
       State.transactions = txns;
       State.txnTotal = total;
       State.lastTxnFilters = filters;
       UI.renderTxnList(txns, 'allTxns', null, true);
       this.renderTxnPagination();
       this.updateTxnFilterResultsBar(filters, total, txns);
-    } catch { UI.toast('Error loading transactions', 'error'); }
-    finally { list?.classList.remove('is-fetching'); }
+    } catch {
+      if (reqSeq === this._txnReqSeq) UI.toast('Error loading transactions', 'error');
+    } finally {
+      if (reqSeq === this._txnReqSeq) list?.classList.remove('is-fetching');
+    }
   },
 
   renderTxnPagination() {
@@ -53,6 +67,7 @@ export const TransactionsModule = {
     const date       = dateEl.value;
     const type       = UI.currentType;
     const account_id = accEl?.value || null;
+    if (typeof Tags !== 'undefined' && Tags.commitPending) Tags.commitPending();
     const tags       = typeof Tags !== 'undefined' && Tags.getPills ? Tags.getPills() : [];
     if (!desc || !amount || !date) { UI.toast('Fill in description, amount, and date', 'error'); return; }
     if (amount <= 0) { UI.toast('Amount must be greater than 0', 'error'); return; }
@@ -63,7 +78,7 @@ export const TransactionsModule = {
         UI.toast('Split requires at least 2 category parts', 'error');
         return;
       }
-      let allocatedSum = 0;
+      let allocatedCents = 0;
       for (const s of UI.splitRows) {
         const pAmt = parseFloat(s.amount);
         if (!pAmt || isNaN(pAmt) || pAmt <= 0) {
@@ -74,12 +89,21 @@ export const TransactionsModule = {
           UI.toast('Select a category for every split item', 'error');
           return;
         }
-        allocatedSum += pAmt;
+        allocatedCents += Math.round(pAmt * 100);
       }
-      if (Math.abs(allocatedSum - amount) > 0.05) {
-        UI.toast(`Split total (${typeof fmt === 'function' ? fmt(allocatedSum) : '₹' + allocatedSum.toFixed(2)}) must equal bill amount (${typeof fmt === 'function' ? fmt(amount) : '₹' + amount.toFixed(2)})`, 'error');
+      const currEl = document.getElementById('txnCurrency');
+      const rateEl = document.getElementById('txnExchangeRate');
+      const notesEl = document.getElementById('txnNotes');
+      const totalCents = Math.round(amount * 100);
+      if (allocatedCents !== totalCents) {
+        const sym = (typeof CURRENCY_SYMBOL !== 'undefined' && CURRENCY_SYMBOL[currEl?.value]) || (typeof currentCurrency === 'function' ? currentCurrency() : '₹');
+        UI.toast(`Split total (${sym}${(allocatedCents / 100).toFixed(2)}) must equal bill amount (${sym}${(totalCents / 100).toFixed(2)})`, 'error');
         return;
       }
+
+      const currency = currEl?.value || undefined;
+      const customRate = (rateEl?.value && !isNaN(parseFloat(rateEl.value))) ? parseFloat(rateEl.value) : undefined;
+      const notes = notesEl?.value?.trim() || undefined;
 
       const btn = document.getElementById('saveTxnBtn');
       if (btn) { btn.disabled = true; btn.dataset.origText = btn.textContent; btn.textContent = 'Saving Split...'; }
@@ -91,6 +115,9 @@ export const TransactionsModule = {
           date,
           account_id,
           tags,
+          notes,
+          currency,
+          exchange_rate: customRate,
           splits: UI.splitRows
         });
         UI.toast(`Split transaction saved across ${UI.splitRows.length} categories!`, 'success');
@@ -122,8 +149,10 @@ export const TransactionsModule = {
       let budgetToastShown = false;
       const currEl = document.getElementById('txnCurrency');
       const rateEl = document.getElementById('txnCustomRate');
+      const notesEl = document.getElementById('txnNotes');
       const currency = currEl?.value || undefined;
       const customRate = (rateEl?.value && !isNaN(parseFloat(rateEl.value))) ? parseFloat(rateEl.value) : undefined;
+      const notes = notesEl ? notesEl.value.trim() : undefined;
 
       if (UI.editId) {
         await API.put(`/transactions/${UI.editId}`, {
@@ -134,6 +163,7 @@ export const TransactionsModule = {
           date,
           account_id,
           tags,
+          notes,
           currency,
           original_amount: amount,
           exchange_rate: customRate
@@ -148,6 +178,7 @@ export const TransactionsModule = {
           date,
           account_id,
           tags,
+          notes,
           currency,
           original_amount: amount,
           exchange_rate: customRate
@@ -199,15 +230,21 @@ export const TransactionsModule = {
   },
 
   async deleteTxn(id) {
+    let txn;
     try {
-      const txn = await API.get(`/transactions/${id}`).catch(() => null);
+      txn = await API.get(`/transactions/${id}`);
+    } catch {
+      UI.toast('Could not load transaction details. Please retry.', 'error');
+      return;
+    }
+    try {
       if (txn && txn.split_id) {
         if (confirm('This transaction is part of a split bill.\nClick OK to delete ALL parts of this split bill.')) {
           await API.deleteSplitGroup(txn.split_id);
           UI.toast('Deleted entire split group', 'success');
           if (typeof this.updateNavCount === 'function') this.updateNavCount();
           if (typeof this.loadAccounts === 'function') this.loadAccounts(State.page === 'accounts');
-          if (State.page === 'transactions') await this.loadTransactions();
+          if (State.page === 'transactions') await this.loadTransactions(this.getTxnActiveFilters(), false);
           else if (typeof this.loadDashboard === 'function') await this.loadDashboard();
         }
         return;
@@ -218,7 +255,7 @@ export const TransactionsModule = {
       UI.toast('Deleted', 'success');
       if (typeof this.updateNavCount === 'function') this.updateNavCount();
       if (typeof this.loadAccounts === 'function') this.loadAccounts(State.page === 'accounts');
-      if (State.page === 'transactions') await this.loadTransactions();
+      if (State.page === 'transactions') await this.loadTransactions(this.getTxnActiveFilters(), false);
       else if (typeof this.loadDashboard === 'function') await this.loadDashboard();
     } catch { UI.toast('Error deleting', 'error'); }
   },

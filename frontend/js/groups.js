@@ -3,9 +3,13 @@ const Groups = {
   activeGroupData: null,
   activeQrSettlement: null,
   qrCodeInstance: null,
+  _bound: false,
 
   async init() {
-    this.bindEvents();
+    if (!this._bound) {
+      this.bindEvents();
+      this._bound = true;
+    }
     await this.loadGroups();
   },
 

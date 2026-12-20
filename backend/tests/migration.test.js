@@ -21,7 +21,8 @@ describe('Database schema migration versioning', () => {
 
     jest.spyOn(pool, 'connect')
       .mockResolvedValueOnce(mockLockClient) // advisory lock client
-      .mockResolvedValueOnce(mockTxClient); // withTransaction for migration 2
+      .mockResolvedValueOnce(mockTxClient) // withTransaction for migration 2
+      .mockResolvedValueOnce(mockTxClient); // withTransaction for migration 3
 
     jest.spyOn(db, 'run').mockResolvedValue({ rows: [] });
     // Pretend migration 1 is already applied, migration 2 is pending
