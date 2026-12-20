@@ -36,19 +36,28 @@ const Auth = {
     } else {
       // Show login screen
       document.getElementById('authOverlay').classList.add('show');
+      this.syncDemoButtonVisibility();
     }
 
     this.bindEvents();
     this.bindConnectivity();
   },
 
+  async syncDemoButtonVisibility() {
+    try {
+      const base = (typeof API !== 'undefined' && API.getBase) ? API.getBase() : '/api';
+      const res = await fetch(`${base}/auth/config`, { credentials: 'include' });
+      if (!res.ok) return;
+      const data = await res.json();
+      const demoWrap = document.querySelector('.auth-demo');
+      if (demoWrap && data && data.demoEnabled === false) {
+        demoWrap.style.display = 'none';
+      }
+    } catch (_) {}
+  },
+
   bindConnectivity() {
-    window.addEventListener('offline', () => {
-      if (typeof UI !== 'undefined') UI.toast("You're offline — changes won't save until you're back online", 'error', 5000);
-    });
-    window.addEventListener('online', () => {
-      if (typeof UI !== 'undefined') UI.toast('Back online', 'success');
-    });
+    // Handled centrally by pwa.js to avoid duplicate connectivity toasts.
   },
 
   bindEvents() {
@@ -430,6 +439,8 @@ const Auth = {
     const ai_consent = consentEl ? consentEl.checked : false;
     if (!name) { UI.toast('Name cannot be empty', 'error'); return; }
     try {
+      const prevUser = JSON.parse(localStorage.getItem('fl_user') || '{}');
+      const currencyChanged = prevUser.currency !== currency;
       await API.put('/auth/profile', { name, currency, ai_consent });
       const user = JSON.parse(localStorage.getItem('fl_user') || '{}');
       user.name = name; user.currency = currency; user.ai_consent = ai_consent;
@@ -437,6 +448,25 @@ const Auth = {
       this.onLoggedIn(user);
       document.getElementById('profileModal')?.classList.remove('open');
       UI.toast('Profile updated', 'success');
+      if (currencyChanged && typeof App !== 'undefined') {
+        const reloads = [
+          App.loadDashboard?.(),
+          App.loadAccounts?.(true),
+          App.loadGoals?.(),
+          App.loadBudgets?.(),
+          App.loadTransactions?.(App.getTxnActiveFilters ? App.getTxnActiveFilters() : {})
+        ];
+        if (typeof Recurring !== 'undefined' && Recurring.load) reloads.push(Recurring.load());
+        if (typeof ReportsModule !== 'undefined') {
+          const empty = document.getElementById('auditEmptyState');
+          if (empty) empty.style.display = 'flex';
+          ['auditKpiRow','auditScoreRow','auditAiCard','auditGrid','auditDownloadCard'].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) el.style.display = 'none';
+          });
+        }
+        await Promise.allSettled(reloads);
+      }
     } catch(e) { UI.toast(e.message.replace(/^\d+:\s*/,''), 'error'); }
   },
 

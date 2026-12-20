@@ -94,6 +94,10 @@ async function seedDemoData(userId, timezone = 'Asia/Kolkata') {
 }
 
 // ── Auth Routes ───────────────────────────────────────────────
+router.get('/auth/config', (req, res) => {
+  res.json({ demoEnabled: process.env.ENABLE_DEMO === 'true' });
+});
+
 router.post('/auth/register', registerLimiter, async (req, res) => {
   const { name, email, password } = req.body;
   if (!name || !email || !password) return res.status(400).json({ error: 'All fields required' });

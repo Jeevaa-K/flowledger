@@ -449,12 +449,12 @@ router.get('/reports/audit', auth, aiLimiter, async (req, res) => {
     const prevExpense = parseFloat(prevExpRow?.t || 0);
     const netSavings = income - expense;
     const savingsRate = income > 0 ? Math.round(((income - expense) / income) * 100) : 0;
-    const momChange = prevExpense > 0 ? Math.round(((expense - prevExpense) / prevExpense) * 100) : 0;
+    const momChange = prevExpense > 0 ? Math.round(((expense - prevExpense) / prevExpense) * 100) : null;
 
-    const cacheKey = `${user.id}:${userCurr.code}:${m}:${income}:${expense}:${prevExpense}:${totalCountRow?.c || 0}`;
-    let aiAnalysis = auditCache.get(cacheKey, m) || '';
     const catSummary = cats.map(c => `${c.category}: ${sym}${Math.round(c.total)} (${expense > 0 ? Math.round((c.total / expense) * 100) : 0}%)`).join(', ') || 'No expenses';
     const merchantSummary = topTxns.map(t => `${t.description} (${sym}${Math.round(t.amount)})`).join(', ') || 'None';
+    const cacheKey = `${user.id}:${userCurr.code}:${m}:${income}:${expense}:${prevExpense}:${totalCountRow?.c || 0}:${catSummary}:${merchantSummary}`;
+    let aiAnalysis = auditCache.get(cacheKey, m) || '';
 
     if (!aiAnalysis && groq && hasAiConsent(user)) {
       try {
@@ -471,7 +471,7 @@ router.get('/reports/audit', auth, aiLimiter, async (req, res) => {
 - Total Inflows: ${sym}${income}
 - Total Outflows: ${sym}${expense}
 - Net Savings: ${sym}${netSavings} (Savings Rate: ${savingsRate}%)
-- Previous Month Outflow: ${sym}${prevExpense} (MoM Change: ${momChange >= 0 ? '+' : ''}${momChange}%)
+- Previous Month Outflow: ${sym}${prevExpense} (MoM Change: ${momChange === null ? 'N/A (no prior spending)' : (momChange >= 0 ? '+' : '') + momChange + '%'})
 - Category Spending: ${catSummary}
 - Top 5 Outflow Transactions: ${merchantSummary}
 </financial_data>
@@ -506,7 +506,7 @@ For ${mName}, your cash flow yielded a net savings of ${sym}${netSavings.toLocal
 
 ### Spending Leakages & Patterns
 • **Category Concentration**: ${topCat} was your largest cost center, consuming ${topPct}% of your total expenditure.
-• **Month-over-Month Shift**: Your spending ${momChange > 0 ? 'increased by ' + momChange + '%' : momChange < 0 ? 'decreased by ' + Math.abs(momChange) + '%' : 'remained steady'} compared to the prior month.
+• **Month-over-Month Shift**: ${momChange === null ? (expense > 0 ? 'This is new spending with no prior-month baseline.' : 'No spending recorded in either the current or prior month.') : `Your spending ${momChange > 0 ? 'increased by ' + momChange + '%' : momChange < 0 ? 'decreased by ' + Math.abs(momChange) + '%' : 'remained steady'} compared to the prior month.`}
 
 ### CFO Strategic Action Plan
 • **Trim ${topCat}**: Target a 10-15% reduction in ${topCat} discretionary expenses next month.

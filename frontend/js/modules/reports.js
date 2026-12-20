@@ -4,6 +4,7 @@ export const ReportsModule = {
   _auditMonth: null,
   _auditYear: null,
   _auditBound: false,
+  _auditReqSeq: 0,
 
   async loadAnalytics() {
     try {
@@ -18,8 +19,10 @@ export const ReportsModule = {
     const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July',
       'August', 'September', 'October', 'November', 'December'];
 
-    this._auditMonth = State.month;
-    this._auditYear = State.year;
+    if (this._auditMonth === null || this._auditYear === null) {
+      this._auditMonth = State.month;
+      this._auditYear = State.year;
+    }
 
     const setMonthLabel = () => {
       const el = document.getElementById('auditMonthLabel');
@@ -57,12 +60,17 @@ export const ReportsModule = {
       const btn2 = document.getElementById('auditEmptyGenBtn');
       const origText = btn ? btn.textContent : '';
       const origText2 = btn2 ? btn2.textContent : '';
+      const reqSeq = ++this._auditReqSeq;
+      const reqMonth = this._auditMonth;
+      const reqYear = this._auditYear;
       if (btn) { btn.disabled = true; btn.textContent = 'Analyzing...'; }
       if (btn2) { btn2.disabled = true; btn2.textContent = 'Analyzing...'; }
       try {
-        const data = await API.get(`/reports/audit?month=${this._auditMonth}&year=${this._auditYear}`);
+        const data = await API.get(`/reports/audit?month=${reqMonth}&year=${reqYear}`);
+        if (reqSeq !== this._auditReqSeq || reqMonth !== this._auditMonth || reqYear !== this._auditYear) return;
         this.renderAudit(data);
       } catch (e) {
+        if (reqSeq !== this._auditReqSeq) return;
         console.error('Audit error:', e);
         UI.toast('Error generating audit: ' + e.message, 'error');
       } finally {
@@ -161,9 +169,13 @@ export const ReportsModule = {
 
     const breakdownEl = document.getElementById('auditScoreBreakdown');
     if (breakdownEl) {
+      const hasPrior = summary.momChange !== null && summary.momChange !== undefined && summary.prevExpense > 0;
+      const momLabel = !hasPrior
+        ? (summary.expense > 0 ? 'New spending (no prior baseline)' : 'No prior spending')
+        : (summary.momChange > 0 ? '↑ ' + summary.momChange + '% more' : summary.momChange < 0 ? '↓ ' + Math.abs(summary.momChange) + '% less' : 'No change');
       const rows = [
         { k: 'Savings Rate', v: summary.savingsRate + '%', ok: summary.savingsRate >= 20 },
-        { k: 'MoM Trend',    v: summary.momChange > 0 ? '↑ ' + summary.momChange + '% more' : summary.momChange < 0 ? '↓ ' + Math.abs(summary.momChange) + '% less' : 'No change', ok: summary.momChange <= 0 },
+        { k: 'MoM Trend',    v: momLabel, ok: !hasPrior || summary.momChange <= 0 },
         { k: 'Transactions', v: summary.txnCount + ' this month', ok: summary.txnCount >= 5 },
       ];
       breakdownEl.innerHTML = rows.map(r =>
@@ -189,7 +201,7 @@ export const ReportsModule = {
                 <div class="audit-trend-bar income-bar"  style="height:${incH}%" title="Income: ${fmt(d.income)}"></div>
                 <div class="audit-trend-bar expense-bar" style="height:${expH}%" title="Expense: ${fmt(d.expense)}"></div>
               </div>
-              <div class="audit-trend-label">${d.label}</div>
+              <div class="audit-trend-label">${escapeHtml(d.label)}</div>
             </div>`;
           }).join('')}
         </div>
@@ -204,7 +216,7 @@ export const ReportsModule = {
 
     const bodyEl = document.getElementById('auditAiBody');
     if (bodyEl && aiAnalysis) {
-      bodyEl.innerHTML = aiAnalysis
+      bodyEl.innerHTML = escapeHtml(aiAnalysis)
         .replace(/### (.*)/g, '<h3>$1</h3>')
         .replace(/## (.*)/g, '<h3>$1</h3>')
         .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
