@@ -357,10 +357,11 @@ export const App = {
         const searchQ = t.dataset.search;
         const liveInput = document.getElementById('txnLiveSearch');
         if (searchQ && liveInput) liveInput.value = searchQ;
-        await this.navigate('transactions');
-        if (id && typeof this.editTxn === 'function') {
-          this.editTxn(id);
-        }
+        this.navigate('transactions').then(() => {
+          if (id && typeof this.editTxn === 'function') {
+            this.editTxn(id);
+          }
+        });
       }
       else if (a === 'goto-budgets') {
         document.getElementById('notifDropdown')?.classList.remove('show');
