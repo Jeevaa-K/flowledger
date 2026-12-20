@@ -1,3 +1,5 @@
+const { STANDARD_CATEGORIES } = require('./constants/categories');
+
 // Sends a generic message to the client while logging full detail server-side,
 // so database schema / internals never leak in API responses.
 function safeError(res, err, context, status = 500) {
@@ -201,7 +203,17 @@ function buildTransactionFilters(query = {}, userId = query.userId || query.user
   const params = [userId];
   let i = 2;
   if (type) { where += ` AND type=$${i++}`; params.push(type); }
-  if (category) { where += ` AND category=$${i++}`; params.push(category); }
+  if (category) {
+    const rawCat = String(category).trim();
+    const canonCat = normalizeCategory(rawCat, STANDARD_CATEGORIES, rawCat);
+    if (canonCat !== rawCat) {
+      where += ` AND category IN ($${i++}, $${i++})`;
+      params.push(rawCat, canonCat);
+    } else {
+      where += ` AND category=$${i++}`;
+      params.push(rawCat);
+    }
+  }
   if (from) { where += ` AND date>=$${i++}`; params.push(from); }
   if (to) { where += ` AND date<=$${i++}`; params.push(to); }
   if (parsedAccId) { where += ` AND account_id=$${i++}`; params.push(parsedAccId); }
