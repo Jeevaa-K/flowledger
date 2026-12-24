@@ -96,21 +96,34 @@ const emailKey = (prefix) => (req) => {
   return `${prefix}:${req.ip || 'ip'}:${email || 'anon'}`;
 };
 
-const loginLimiter = createAuthBucketLimiter({ max: 15, keyFn: emailKey('login') });
-const registerLimiter = createAuthBucketLimiter({ max: 10, keyFn: (req) => `reg:${req.ip || 'ip'}`, skipSuccessfulRequests: false });
-const forgotLimiter = createAuthBucketLimiter({ max: 5, keyFn: emailKey('forgot'), skipSuccessfulRequests: false });
-const resetLimiter = createAuthBucketLimiter({ max: 10, keyFn: (req) => `reset:${req.ip || 'ip'}` });
-const demoLimiter = createAuthBucketLimiter({ max: 30, keyFn: (req) => `demo:${req.ip || 'ip'}` });
+const RATE_LIMITS = {
+  login: { max: 15, windowMinutes: 15, skipSuccessfulRequests: true },
+  register: { max: 10, windowMinutes: 15, skipSuccessfulRequests: false },
+  forgot: { max: 5, windowMinutes: 15, skipSuccessfulRequests: false },
+  reset: { max: 10, windowMinutes: 15, skipSuccessfulRequests: true },
+  demo: { max: 30, windowMinutes: 15, skipSuccessfulRequests: true },
+  credential: { max: 10, windowMinutes: 15, skipSuccessfulRequests: true },
+  api: { max: 1000, windowMinutes: 15 },
+  ai: { max: 20, windowMinutes: 1 }
+};
+
+const loginLimiter = createAuthBucketLimiter({ max: RATE_LIMITS.login.max, windowMs: RATE_LIMITS.login.windowMinutes * 60 * 1000, keyFn: emailKey('login'), skipSuccessfulRequests: RATE_LIMITS.login.skipSuccessfulRequests });
+const registerLimiter = createAuthBucketLimiter({ max: RATE_LIMITS.register.max, windowMs: RATE_LIMITS.register.windowMinutes * 60 * 1000, keyFn: (req) => `reg:${req.ip || 'ip'}`, skipSuccessfulRequests: RATE_LIMITS.register.skipSuccessfulRequests });
+const forgotLimiter = createAuthBucketLimiter({ max: RATE_LIMITS.forgot.max, windowMs: RATE_LIMITS.forgot.windowMinutes * 60 * 1000, keyFn: emailKey('forgot'), skipSuccessfulRequests: RATE_LIMITS.forgot.skipSuccessfulRequests });
+const resetLimiter = createAuthBucketLimiter({ max: RATE_LIMITS.reset.max, windowMs: RATE_LIMITS.reset.windowMinutes * 60 * 1000, keyFn: (req) => `reset:${req.ip || 'ip'}`, skipSuccessfulRequests: RATE_LIMITS.reset.skipSuccessfulRequests });
+const demoLimiter = createAuthBucketLimiter({ max: RATE_LIMITS.demo.max, windowMs: RATE_LIMITS.demo.windowMinutes * 60 * 1000, keyFn: (req) => `demo:${req.ip || 'ip'}`, skipSuccessfulRequests: RATE_LIMITS.demo.skipSuccessfulRequests });
 const credentialLimiter = createAuthBucketLimiter({
-  max: 10,
+  max: RATE_LIMITS.credential.max,
+  windowMs: RATE_LIMITS.credential.windowMinutes * 60 * 1000,
+  skipSuccessfulRequests: RATE_LIMITS.credential.skipSuccessfulRequests,
   keyFn: (req) => (req.user && req.user.id ? `cred:user:${req.user.id}` : `cred:${req.ip || 'ip'}`)
 });
 // Keep legacy export alias for any external caller
 const authLimiter = loginLimiter;
 
 const apiLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 1000,
+  windowMs: RATE_LIMITS.api.windowMinutes * 60 * 1000,
+  max: RATE_LIMITS.api.max,
   skip: (req) => req.path === '/health',
   keyGenerator: (req) => {
     const cookieToken = req.cookies && req.cookies[COOKIE_NAME];
@@ -132,8 +145,8 @@ const apiLimiter = rateLimit({
 // Must be mounted AFTER `auth` so req.user.id is populated and users behind
 // a shared NAT/proxy each get their own AI quota bucket.
 const aiLimiter = rateLimit({
-  windowMs: 60 * 1000, // 1 minute
-  max: 20, // 20 requests per minute per user
+  windowMs: RATE_LIMITS.ai.windowMinutes * 60 * 1000, // 1 minute
+  max: RATE_LIMITS.ai.max, // 20 requests per minute per user
   keyGenerator: (req) => (req.user && req.user.id ? `user:${req.user.id}` : 'anon'),
   standardHeaders: true,
   legacyHeaders: false,
@@ -141,6 +154,7 @@ const aiLimiter = rateLimit({
 });
 
 module.exports = {
+  RATE_LIMITS,
   securityHeaders,
   corsMiddleware,
   originGuard,

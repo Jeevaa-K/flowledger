@@ -4,18 +4,19 @@ Personal finance tracker: transactions, budgets, goals, accounts, recurring
 payments, group expense splitting, PDF/CSV reports and a Groq-powered AI
 assistant ("NOVA"). Node/Express + PostgreSQL backend, vanilla-JS frontend.
 
-## Run locally
+## Run locally (Node.js 20+)
 ```bash
 cd backend
 cp .env.example .env     # then set JWT_SECRET (generate with: openssl rand -hex 64) and DATABASE_URL
-npm install
+npm ci                   # clean lockfile install (or npm install)
 npm run dev              # http://localhost:3001  (Windows: double-click start.bat)
 ```
 
-## Test
+## Test & CI
 ```bash
-cd backend && npm test   # no database required (the DB layer is mocked)
+cd backend && npm test   # runs unit tests with mocked DB; skips PG integration if no local DB
 ```
+CI (`.github/workflows/ci.yml`) runs `npm ci`, frontend JS syntax checks, and the full Jest suite against a real `postgres:16` service container on every push and pull request.
 
 ## Hybrid App (PWA & Mobile)
 
@@ -23,27 +24,18 @@ FlowLedger is built as a **hybrid application** with two deployment modes:
 
 ### 1. Progressive Web App (PWA)
 - **Install anywhere**: Open in Chrome, Edge, Safari, or mobile browser, and click **📲 Install App** (or "Add to Home Screen").
-- **Offline support**: Pre-caches static application shell and assets via Service Worker (`sw.js`).
+- **Offline app shell**: Pre-caches static application shell and assets via Service Worker (`sw.js`). Viewing live financial data and saving changes require an active internet connection (offline API calls return `503` with a clear offline banner).
 - **Web App Manifest**: Full standalone app window experience with shortcuts and branding.
 
 ### 2. Native Mobile (Capacitor for Android / iOS)
-The project is pre-configured with Capacitor (`capacitor.config.json`):
+The project is pre-configured with Capacitor (`capacitor.config.json`, `cleartext: false`):
 ```bash
-# 1. Install dependencies
 npm install
-
-# 2. Add Android or iOS native platform project
-npm run cap:add:android
-npm run cap:add:ios
-
-# 3. Sync frontend assets into native project
+npm run cap:add:android   # or cap:add:ios
 npm run cap:sync
-
-# 4. Open in Android Studio / Xcode to build APK or IPA
-npm run cap:open:android
-npm run cap:open:ios
+npm run cap:open:android  # or cap:open:ios
 ```
-*(In mobile webview, you can point to your backend API via `localStorage.setItem('fl_api_url', 'https://your-backend-url')` if hosted remotely).*
+Because `localhost` on a physical phone refers to the phone itself, point native builds to an **HTTPS** backend before packaging via `<meta name="api-base-url" content="https://your-backend-url">` in `frontend/index.html` or `localStorage.setItem('fl_api_url', 'https://your-backend-url')`, and configure `ALLOWED_ORIGINS` on the server. See [docs/OPERATIONS.md](docs/OPERATIONS.md) for the full mobile & deployment guide.
 
 ## Project layout
 ```
@@ -65,14 +57,27 @@ frontend/                static SPA served by the backend
 
 ## Security model
 - **Session**: 7-day JWT in an `httpOnly`, `SameSite=Lax` cookie (`Secure` in
-  production). JavaScript never sees the token. `POST /api/auth/logout` clears it.
+  production) for web browsers (JavaScript never sees the token). Native Capacitor
+  apps use a Bearer token stored in native storage (`SecureStoragePlugin` / `Preferences`)
+  without duplicating it to `localStorage`. `POST /api/auth/logout` clears it.
 - **CSRF**: SameSite cookie + a server-side `Origin` check on all state-changing requests.
 - **CORS**: same-origin by default; other origins must be listed in `ALLOWED_ORIGINS`.
-- **CSP**: scripts only from `'self'` and cdnjs — no inline scripts.
+- **CSP**: scripts only from `'self'` — no inline scripts.
 - **Database TLS**: verified by default in production (see `.env.example`).
-- Rate limiting on auth (20 / 15 min) and the API (300 / 15 min); bcrypt password hashing.
+- **Rate limiting** (`backend/src/middleware/security.js`):
+  - Auth endpoints (15 min window): `login` 15 (skips successful), `register` 10 (counts all), `forgot` 5 (counts all), `reset` 10 (skips successful), `demo` 30 (skips successful), `credential` 10 (skips successful).
+  - General API: `1000 / 15 min` per session or IP (skips `/api/health`).
+  - AI endpoints: `20 / 1 min` per user.
+  - Password hashing via `bcryptjs`.
 
-## Deploying (Render)
-Set `NODE_ENV=production`, `JWT_SECRET`, `DATABASE_URL`, optionally `GROQ_API_KEY`.
+## AI & Privacy
+- External AI features (Groq) are opt-in via **AI Data Sharing** (`ai_consent`) in Profile settings.
+- When enabled, relevant transaction descriptions, amounts, categories, and receipt/SMS text are sent to Groq (account numbers are redacted; your name is omitted). When disabled or unconfigured, FlowLedger uses local heuristics only.
+
+## Operations & Deploying (Render)
+Set `NODE_ENV=production`, `JWT_SECRET`, `APP_URL`, `DATABASE_URL`, and optionally `GROQ_API_KEY`, `RESEND_API_KEY`, `EMAIL_FROM`.
 Health check path: `/api/health`.
-If the database connection fails with a certificate error, see the DB TLS notes in `.env.example`.
+See [docs/OPERATIONS.md](docs/OPERATIONS.md) for the full environment variable matrix, Render production vs free-tier caveats, backup/restore procedures, and migration runbook.
+
+## Support & Reporting Issues
+Use [the bug report template](.github/ISSUE_TEMPLATE/bug_report.md) and include your app version, platform/browser, local timezone, reproduction steps, and redacted logs. **Never** include passwords, reset links, full bank SMS, or unredacted financial exports.

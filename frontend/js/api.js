@@ -1,5 +1,5 @@
-// The session uses httpOnly cookies on the web and Capacitor Preferences / Authorization Bearer token in native apps.
-// In native hybrid apps (Capacitor), backend URL can be configured via fl_api_url.
+// The session uses httpOnly cookies on the web and native secure storage / Capacitor Preferences (Bearer token) in native apps.
+// In native hybrid apps (Capacitor), backend URL can be configured via fl_api_url or <meta name="api-base-url">.
 const API = {
   _token: null,
 
@@ -7,25 +7,50 @@ const API = {
     return !!(window.Capacitor && (typeof window.Capacitor.isNativePlatform === 'function' ? window.Capacitor.isNativePlatform() : true));
   },
 
+  _getNativeTokenPlugin() {
+    const plugins = window.Capacitor?.Plugins;
+    if (plugins?.SecureStoragePlugin) return plugins.SecureStoragePlugin;
+    if (plugins?.Preferences) return plugins.Preferences;
+    return null;
+  },
+
   async getToken() {
     if (!this.isNative()) return null;
     if (this._token) return this._token;
-    if (window.Capacitor?.Plugins?.Preferences) {
+    const plugin = this._getNativeTokenPlugin();
+    if (plugin) {
       try {
-        const { value } = await window.Capacitor.Plugins.Preferences.get({ key: 'fl_token' });
-        if (value) { this._token = value; return value; }
+        const { value } = await plugin.get({ key: 'fl_token' });
+        if (value) {
+          this._token = value;
+          try { localStorage.removeItem('fl_token'); } catch (_) {}
+          return value;
+        }
       } catch (_) {}
     }
-    this._token = localStorage.getItem('fl_token') || null;
+    // Migrate legacy localStorage token into native storage when available
+    let legacy = null;
+    try { legacy = localStorage.getItem('fl_token') || null; } catch (_) {}
+    if (legacy && plugin) {
+      try {
+        await plugin.set({ key: 'fl_token', value: legacy });
+        localStorage.removeItem('fl_token');
+      } catch (_) {}
+    }
+    this._token = legacy;
     return this._token;
   },
 
   async setToken(token) {
     if (!token || !this.isNative()) return;
     this._token = token;
-    if (window.Capacitor?.Plugins?.Preferences) {
+    const plugin = this._getNativeTokenPlugin();
+    if (plugin) {
       try {
-        await window.Capacitor.Plugins.Preferences.set({ key: 'fl_token', value: token });
+        await plugin.set({ key: 'fl_token', value: token });
+        // Do not duplicate the bearer token in web localStorage when native storage succeeds
+        try { localStorage.removeItem('fl_token'); } catch (_) {}
+        return;
       } catch (_) {}
     }
     try { localStorage.setItem('fl_token', token); } catch (_) {}
@@ -33,10 +58,12 @@ const API = {
 
   async clearToken() {
     this._token = null;
-    if (window.Capacitor?.Plugins?.Preferences) {
-      try {
-        await window.Capacitor.Plugins.Preferences.remove({ key: 'fl_token' });
-      } catch (_) {}
+    const plugins = window.Capacitor?.Plugins;
+    if (plugins?.SecureStoragePlugin) {
+      try { await plugins.SecureStoragePlugin.remove({ key: 'fl_token' }); } catch (_) {}
+    }
+    if (plugins?.Preferences) {
+      try { await plugins.Preferences.remove({ key: 'fl_token' }); } catch (_) {}
     }
     try { localStorage.removeItem('fl_token'); } catch (_) {}
   },

@@ -1,6 +1,7 @@
 // FlowLedger Progressive Web App Service Worker
-const VERSION = '2.1.7';
-const CACHE_NAME = `flowledger-v${VERSION}`;
+const VERSION = '2.1.8';
+const CACHE_PREFIX = 'flowledger-v';
+const CACHE_NAME = `${CACHE_PREFIX}${VERSION}`;
 
 const PRECACHE_ASSETS = [
   '/',
@@ -39,18 +40,27 @@ const PRECACHE_ASSETS = [
 self.addEventListener('install', event => {
   event.waitUntil(
     caches.open(CACHE_NAME)
-      .then(cache => cache.addAll(PRECACHE_ASSETS))
+      .then(async cache => {
+        const results = await Promise.allSettled(
+          PRECACHE_ASSETS.map(url => cache.add(url))
+        );
+        const failed = results.filter(r => r.status === 'rejected');
+        if (failed.length) {
+          console.warn(`PWA Precache warning: ${failed.length} asset(s) failed to cache`);
+        }
+      })
       .then(() => self.skipWaiting())
-      .catch(err => console.warn('PWA Precache warning:', err))
   );
 });
 
-// Activate: clean up outdated caches
+// Activate: clean up outdated FlowLedger caches only (preserve unrelated origin caches)
 self.addEventListener('activate', event => {
   event.waitUntil(
     caches.keys().then(keys => {
       return Promise.all(
-        keys.filter(key => key !== CACHE_NAME).map(key => caches.delete(key))
+        keys
+          .filter(key => key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME)
+          .map(key => caches.delete(key))
       );
     }).then(() => self.clients.claim())
   );

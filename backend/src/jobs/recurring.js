@@ -75,9 +75,13 @@ async function processDueRecurring() {
         ? parseFloat(r.original_amount)
         : parseFloat(r.amount);
       const storedRate = Number(r.exchange_rate);
+      // Policy: reuse the rule's explicit exchange_rate if set, otherwise convert using current service rates.
       const conv = (ruleCurr !== userBase && Number.isFinite(storedRate) && storedRate > 0)
-        ? { converted: Math.round(origAmt * storedRate * 100) / 100, rate: storedRate }
+        ? { converted: Math.round(origAmt * storedRate * 100) / 100, rate: storedRate, isFallback: false, isStale: false }
         : convertCurrency(origAmt, ruleCurr, userBase);
+      if (conv.isFallback || conv.isStale) {
+        console.warn(`Recurring FX warning (rule ${r.id}, ${ruleCurr}->${userBase}): using ${conv.rateSource} rate as of ${conv.rateAsOf}`);
+      }
 
       // Wrap all due occurrences + next_date advancement in a single transaction
       // so a partial crash can never duplicate already-posted occurrences.

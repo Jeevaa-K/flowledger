@@ -92,7 +92,7 @@ export const TransactionsModule = {
         allocatedCents += Math.round(pAmt * 100);
       }
       const currEl = document.getElementById('txnCurrency');
-      const rateEl = document.getElementById('txnExchangeRate');
+      const rateEl = document.getElementById('txnCustomRate');
       const notesEl = document.getElementById('txnNotes');
       const totalCents = Math.round(amount * 100);
       if (allocatedCents !== totalCents) {

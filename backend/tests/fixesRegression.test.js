@@ -230,4 +230,82 @@ describe('FlowLedger Functional & Security Fixes Regression', () => {
     ]);
     expect(res.body.monthlyTrend[1]).toEqual({ month: '2026-05', income: 0, expense: 0 });
   });
+
+  test('F-03: convertCurrency surfaces rateSource, rateAsOf, isFallback, and isStale', () => {
+    const { convertCurrency } = require('../src/services/currency');
+    const conv = convertCurrency(100, 'USD', 'INR');
+    expect(conv.rateSource).toBeDefined();
+    expect(['live', 'fallback']).toContain(conv.rateSource);
+    expect(typeof conv.isFallback).toBe('boolean');
+    expect(typeof conv.isStale).toBe('boolean');
+    expect(conv.rateAsOf).toBeTruthy();
+
+    const custom = convertCurrency(100, 'USD', 'INR', 86);
+    expect(custom.rateSource).toBe('custom');
+    expect(custom.isFallback).toBe(false);
+    expect(custom.isStale).toBe(false);
+    expect(custom.converted).toBe(8600);
+  });
+
+  test('F-04: README rate-limit documentation matches runtime RATE_LIMITS config', () => {
+    const fs = require('fs');
+    const path = require('path');
+    const { RATE_LIMITS } = require('../src/middleware/security');
+    const readme = fs.readFileSync(path.resolve(__dirname, '../../README.md'), 'utf8');
+
+    expect(readme).toContain(`\`login\` ${RATE_LIMITS.login.max}`);
+    expect(readme).toContain(`\`register\` ${RATE_LIMITS.register.max}`);
+    expect(readme).toContain(`\`forgot\` ${RATE_LIMITS.forgot.max}`);
+    expect(readme).toContain(`\`reset\` ${RATE_LIMITS.reset.max}`);
+    expect(readme).toContain(`\`demo\` ${RATE_LIMITS.demo.max}`);
+    expect(readme).toContain(`\`credential\` ${RATE_LIMITS.credential.max}`);
+    expect(readme).toContain(`${RATE_LIMITS.api.max} / ${RATE_LIMITS.api.windowMinutes} min`);
+    expect(readme).toContain(`${RATE_LIMITS.ai.max} / ${RATE_LIMITS.ai.windowMinutes} min`);
+  });
+
+  test('F-02 & F-10: Native token storage avoids localStorage duplication and SW scopes cache cleanup', async () => {
+    const fs = require('fs');
+    const path = require('path');
+    const vm = require('vm');
+
+    // Verify sw.js scopes cache deletion to CACHE_PREFIX
+    const swCode = fs.readFileSync(path.resolve(__dirname, '../../frontend/sw.js'), 'utf8');
+    expect(swCode).toContain("const CACHE_PREFIX = 'flowledger-v'");
+    expect(swCode).toContain('key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME');
+
+    // Verify api.js does not write to localStorage when Capacitor Preferences succeeds
+    const apiCode = fs.readFileSync(path.resolve(__dirname, '../../frontend/js/api.js'), 'utf8');
+    const lsStore = { fl_token: 'legacy-token' };
+    const prefStore = {};
+    const sandbox = {
+      window: {
+        Capacitor: {
+          isNativePlatform: () => true,
+          Plugins: {
+            Preferences: {
+              get: async ({ key }) => ({ value: prefStore[key] || null }),
+              set: async ({ key, value }) => { prefStore[key] = value; },
+              remove: async ({ key }) => { delete prefStore[key]; }
+            }
+          }
+        }
+      },
+      localStorage: {
+        getItem: (k) => lsStore[k] ?? null,
+        setItem: (k, v) => { lsStore[k] = String(v); },
+        removeItem: (k) => { delete lsStore[k]; }
+      },
+      document: {}
+    };
+    vm.runInNewContext(`${apiCode}\nthis.__API = API;`, sandbox);
+
+    await sandbox.__API.setToken('fresh-native-jwt');
+    expect(prefStore.fl_token).toBe('fresh-native-jwt');
+    expect(lsStore.fl_token).toBeUndefined();
+    expect(await sandbox.__API.getToken()).toBe('fresh-native-jwt');
+
+    await sandbox.__API.clearToken();
+    expect(prefStore.fl_token).toBeUndefined();
+    expect(lsStore.fl_token).toBeUndefined();
+  });
 });

@@ -292,7 +292,19 @@ export const ProfileModule = {
       if ((parseFloat(amtEl.value) || 0) !== amount || (currEl.value || baseCurrCode) !== selectedCurr) return;
       if (res && res.converted !== undefined) {
         const baseSym = getCurrencySymbol(baseCurrCode);
-        previewText.textContent = `≈ ${baseSym}${res.converted.toLocaleString(CURRENCY_LOCALE[baseSym]||'en-IN')} (1 ${selectedCurr} = ${baseSym}${res.rate})`;
+        let sourceTag = '';
+        if (res.rateSource === 'custom') {
+          sourceTag = ' · Custom rate';
+        } else if (res.isFallback) {
+          sourceTag = ` · ⚠ Fallback rate (${res.rateAsOf || 'offline'}) — enter Custom Rate if needed`;
+        } else if (res.isStale) {
+          sourceTag = ` · ⚠ Stale rate (${String(res.rateAsOf || '').slice(0, 10)})`;
+        } else if (res.rateAsOf) {
+          sourceTag = ` · Live (${String(res.rateAsOf).slice(0, 10)})`;
+        }
+        previewText.textContent = `≈ ${baseSym}${res.converted.toLocaleString(CURRENCY_LOCALE[baseSym]||'en-IN')} (1 ${selectedCurr} = ${baseSym}${res.rate}${sourceTag})`;
+        previewEl.style.borderColor = (res.isFallback || res.isStale) ? 'rgba(245,158,11,0.55)' : 'rgba(99,102,241,0.2)';
+        previewEl.style.color = (res.isFallback || res.isStale) ? '#d97706' : 'var(--brand)';
         if (customRateEl && !customRateEl.value) {
           customRateEl.placeholder = res.rate;
         }

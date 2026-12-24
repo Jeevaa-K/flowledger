@@ -180,6 +180,24 @@ function getExchangeRate(fromInput, toInput) {
   return Math.round(rate * 1000000) / 1000000;
 }
 
+const FX_STALE_THRESHOLD_MS = 48 * 60 * 60 * 1000;
+
+/**
+ * Returns metadata about the currently loaded FX rates (source, timestamp, staleness).
+ */
+function getRateMetadata() {
+  const isFallback = !lastFetchedAt;
+  const fetchedMs = lastFetchedAt ? new Date(lastFetchedAt).getTime() : NaN;
+  const isStale = isFallback || !Number.isFinite(fetchedMs) || (Date.now() - fetchedMs > FX_STALE_THRESHOLD_MS);
+  return {
+    rateSource: isFallback ? 'fallback' : 'live',
+    lastUpdated: lastFetchedAt,
+    isFallback,
+    isStale,
+    ...(isFallback ? { fallbackAsOf: FALLBACK_RATES_AS_OF } : {})
+  };
+}
+
 /**
  * Converts an amount from one currency to another.
  */
@@ -194,21 +212,31 @@ function convertCurrency(amount, fromInput, toInput, customRate = null) {
       from: fromMeta,
       to: toMeta,
       rate: 1.0,
-      converted: num
+      converted: num,
+      rateSource: 'identity',
+      rateAsOf: null,
+      isFallback: false,
+      isStale: false
     };
   }
 
-  const rate = (customRate && Number.isFinite(parseFloat(customRate)) && parseFloat(customRate) > 0)
+  const hasCustom = Boolean(customRate && Number.isFinite(parseFloat(customRate)) && parseFloat(customRate) > 0);
+  const rate = hasCustom
     ? parseFloat(customRate)
     : getExchangeRate(fromMeta.code, toMeta.code);
 
+  const meta = getRateMetadata();
   const converted = Math.round(num * rate * 100) / 100;
   return {
     amount: num,
     from: fromMeta,
     to: toMeta,
     rate,
-    converted
+    converted,
+    rateSource: hasCustom ? 'custom' : meta.rateSource,
+    rateAsOf: hasCustom ? null : (meta.lastUpdated || FALLBACK_RATES_AS_OF),
+    isFallback: hasCustom ? false : meta.isFallback,
+    isStale: hasCustom ? false : meta.isStale
   };
 }
 
@@ -221,13 +249,12 @@ function getAllRates(baseInput = 'INR') {
   for (const code of Object.keys(CURRENCIES)) {
     rates[code] = getExchangeRate(base, code);
   }
+  const meta = getRateMetadata();
   return {
     base,
     baseMeta: CURRENCIES[base],
     rates,
-    lastUpdated: lastFetchedAt,
-    isFallback: !lastFetchedAt,
-    ...(lastFetchedAt ? {} : { fallbackAsOf: FALLBACK_RATES_AS_OF })
+    ...meta
   };
 }
 
@@ -235,9 +262,11 @@ module.exports = {
   CURRENCIES,
   DEFAULT_RATES_USD,
   FALLBACK_RATES_AS_OF,
+  FX_STALE_THRESHOLD_MS,
   isSupportedCurrency,
   normalizeCurrency,
   getExchangeRate,
+  getRateMetadata,
   convertCurrency,
   getAllRates,
   loadCachedFxRates,
