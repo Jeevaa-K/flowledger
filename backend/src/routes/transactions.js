@@ -66,7 +66,8 @@ router.get('/transactions/export-csv', auth, async (req, res) => {
     res.setHeader('Access-Control-Expose-Headers', 'X-Export-Truncated');
     res.setHeader('X-Export-Truncated', truncated ? 'true' : 'false');
 
-    const lines = ['Date,Type,Category,Description,Amount,OriginalAmount,OriginalCurrency,Notes,Tags'];
+    const baseCurrCode = normalizeCurrency(req.user?.currency || 'INR').code;
+    const lines = ['Date,Type,Category,Description,Amount,OriginalAmount,OriginalCurrency,BaseCurrency,Notes,Tags'];
     for (const r of exportRows) {
       const tags = Array.isArray(r.tags) ? r.tags.join(';') : '';
       lines.push([
@@ -77,6 +78,7 @@ router.get('/transactions/export-csv', auth, async (req, res) => {
         r.amount,
         r.original_amount ?? r.amount,
         csvField(r.original_currency || ''),
+        csvField(baseCurrCode),
         csvField(r.notes || ''),
         csvField(tags)
       ].join(','));
@@ -497,6 +499,13 @@ router.post('/transactions/import', auth, async (req, res) => {
         else if (!['income', 'expense'].includes(t.type)) reason = 'Invalid type (expected income or expense)';
         else if (!isValidIsoDate(t.date)) reason = 'Invalid date (expected YYYY-MM-DD)';
         else if (!isValidAmount(t.amount)) reason = 'Invalid amount (must be > 0)';
+        else if (t.original_amount !== undefined && t.original_amount !== null && t.original_amount !== '' && !isValidAmount(t.original_amount)) {
+          reason = 'Invalid original amount (must be > 0)';
+        } else if (t.original_currency !== undefined && t.original_currency !== null && String(t.original_currency).trim() !== '' && !isSupportedCurrency(String(t.original_currency).trim())) {
+          reason = 'Unsupported original currency';
+        } else if (t.base_currency !== undefined && t.base_currency !== null && String(t.base_currency).trim() !== '' && !isSupportedCurrency(String(t.base_currency).trim())) {
+          reason = 'Unsupported base currency';
+        }
 
         if (reason) {
           invalid++;
@@ -504,10 +513,37 @@ router.post('/transactions/import', auth, async (req, res) => {
           continue;
         }
 
-        const amt = parseFloat(t.amount);
+        const exportedAmt = parseFloat(t.amount);
+        const hasOrigAmt = t.original_amount !== undefined && t.original_amount !== null && t.original_amount !== '';
+        const origAmount = hasOrigAmt ? parseFloat(t.original_amount) : exportedAmt;
+        const rawOrigCurr = (t.original_currency !== undefined && t.original_currency !== null) ? String(t.original_currency).trim() : '';
+        const rawBaseCurr = (t.base_currency !== undefined && t.base_currency !== null) ? String(t.base_currency).trim() : '';
+        const exportedBaseCode = rawBaseCurr ? normalizeCurrency(rawBaseCurr).code : null;
+        const origCurrCode = rawOrigCurr
+          ? normalizeCurrency(rawOrigCurr).code
+          : (exportedBaseCode || userBase.code);
+
+        let baseAmount = exportedAmt;
+        let exchangeRate = 1;
+        if (exportedBaseCode && exportedBaseCode === userBase.code) {
+          baseAmount = Math.round(exportedAmt * 100) / 100;
+          exchangeRate = origAmount > 0 ? Math.round((baseAmount / origAmount) * 1e6) / 1e6 : 1;
+        } else if (origCurrCode !== userBase.code) {
+          const conv = convertCurrency(origAmount, origCurrCode, userBase.code);
+          baseAmount = conv.converted;
+          exchangeRate = conv.rate;
+        } else {
+          baseAmount = Math.round(origAmount * 100) / 100;
+          exchangeRate = 1;
+        }
+
         const description = t.description.trim().slice(0, 500);
         const category = normalizeCategory(t.category.trim().slice(0, 60), STANDARD_CATEGORIES, t.category.trim().slice(0, 60));
-        const key = dupKey(description, amt, t.type, category, t.date);
+        const cleanNotes = (typeof t.notes === 'string' && t.notes.trim()) ? t.notes.trim().slice(0, 1000) : null;
+        const rawTags = Array.isArray(t.tags) ? t.tags : (typeof t.tags === 'string' ? t.tags.split(';') : []);
+        const cleanTags = sanitizeTags(rawTags);
+
+        const key = dupKey(description, baseAmount, t.type, category, t.date);
         const remainingExisting = existingCounts.get(key) || 0;
         if (remainingExisting > 0) {
           existingCounts.set(key, remainingExisting - 1);
@@ -516,9 +552,9 @@ router.post('/transactions/import', auth, async (req, res) => {
         }
 
         await client.query(
-          `INSERT INTO transactions (user_id,description,amount,type,category,date,account_id,original_amount,original_currency,exchange_rate)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,1)`,
-          [req.user.id, description, amt, t.type, category, t.date, accId, amt, userBase.code]
+          `INSERT INTO transactions (user_id,description,amount,type,category,date,account_id,tags,notes,original_amount,original_currency,exchange_rate)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+          [req.user.id, description, baseAmount, t.type, category, t.date, accId, cleanTags, cleanNotes, origAmount, origCurrCode, exchangeRate]
         );
         imported++;
       }
