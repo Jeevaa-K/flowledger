@@ -136,8 +136,17 @@ const Importer = {
       const amount = Number.isFinite(rawNum) ? Math.abs(rawNum) : NaN;
       const typeInfo = this.detectType(row, rawNum);
 
+      const rawOrigAmtStr = (row.originalamount || row.original_amount || '').replace(/[,₹$€£\s]/g, '');
+      const rawOrigNum = rawOrigAmtStr ? parseFloat(rawOrigAmtStr) : NaN;
+      const originalAmount = rawOrigAmtStr ? (Number.isFinite(rawOrigNum) ? Math.abs(rawOrigNum) : NaN) : undefined;
+      const originalCurrency = (row.originalcurrency || row.original_currency || '').trim() || undefined;
+      const baseCurrency = (row.basecurrency || row.base_currency || '').trim() || undefined;
+      const notes = (row.notes || row.note || '').trim() || undefined;
+      const tags = row.tags ? row.tags.split(';').map(t => t.trim()).filter(Boolean) : undefined;
+
       const errs = [];
       if (!Number.isFinite(amount) || amount <= 0) errs.push('Invalid or zero amount');
+      if (rawOrigAmtStr && (!Number.isFinite(originalAmount) || originalAmount <= 0)) errs.push('Invalid original amount');
       if (typeInfo.error) errs.push(typeInfo.error);
 
       rows.push({
@@ -146,6 +155,11 @@ const Importer = {
         amount: Number.isFinite(amount) ? amount : 0,
         type: typeInfo.type,
         category: row.category || 'Other',
+        original_amount: originalAmount,
+        original_currency: originalCurrency,
+        base_currency: baseCurrency,
+        notes,
+        tags,
         _rawDate: row.date || row.txn_date || row.transaction_date || '',
         _baseErrors: errs,
         _excluded: false
@@ -335,13 +349,21 @@ const Importer = {
     if (btn) { btn.textContent = 'Importing...'; btn.disabled = true; }
     try {
       const accEl = document.getElementById('importAccount');
-      const payloadRows = validRows.map(r => ({
-        description: r.description,
-        amount: r.amount,
-        type: r.type,
-        category: r.category,
-        date: r.date
-      }));
+      const payloadRows = validRows.map(r => {
+        const item = {
+          description: r.description,
+          amount: r.amount,
+          type: r.type,
+          category: r.category,
+          date: r.date
+        };
+        if (r.original_amount !== undefined) item.original_amount = r.original_amount;
+        if (r.original_currency) item.original_currency = r.original_currency;
+        if (r.base_currency) item.base_currency = r.base_currency;
+        if (r.notes) item.notes = r.notes;
+        if (r.tags && r.tags.length) item.tags = r.tags;
+        return item;
+      });
       const result = await API.post('/transactions/import', { transactions: payloadRows, account_id: accEl?.value || null });
       const imported = result.imported || 0;
       const skipped = result.skipped || 0;
