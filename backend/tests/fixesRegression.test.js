@@ -71,7 +71,7 @@ describe('FlowLedger Functional & Security Fixes Regression', () => {
     const retryClient = {
       query: jest.fn(async (sql) => {
         if (sql.includes('FROM goal_savings_requests')) {
-          return { rows: [{ response_json: res.body }] };
+          return { rows: [{ goal_id: 10, response_json: res.body }] };
         }
         return { rows: [] };
       }),

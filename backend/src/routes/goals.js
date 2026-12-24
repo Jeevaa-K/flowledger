@@ -84,10 +84,11 @@ router.put('/goals/:id', auth, async (req, res) => {
     const hasDateProp = Object.prototype.hasOwnProperty.call(req.body, 'date');
     const finalDate = hasDateProp ? (date || null) : existing.target_date;
 
+    const amountUpdated = target !== undefined || saved !== undefined;
     const userCurrCode = normalizeCurrency(req.user?.currency || 'INR').code;
-    const origTarget = target !== undefined ? finalTarget : (existing.original_target ?? finalTarget);
-    const origSaved = saved !== undefined ? finalSaved : (existing.original_saved ?? finalSaved);
-    const origCurr = (target !== undefined || saved !== undefined) ? userCurrCode : (existing.original_currency || userCurrCode);
+    const origTarget = amountUpdated ? finalTarget : (existing.original_target ?? finalTarget);
+    const origSaved = amountUpdated ? finalSaved : (existing.original_saved ?? finalSaved);
+    const origCurr = amountUpdated ? userCurrCode : (existing.original_currency || userCurrCode);
 
     const row = await db.get(
       `UPDATE goals SET name=$1, target=$2, saved=$3, target_date=$4,
@@ -149,11 +150,15 @@ router.post('/goals/:id/savings', auth, async (req, res) => {
 
     const result = await withTransaction(async (client) => {
       if (reqId) {
+        await client.query('SELECT id FROM users WHERE id=$1 FOR UPDATE', [req.user.id]);
         const existingReq = await client.query(
-          'SELECT response_json FROM goal_savings_requests WHERE user_id=$1 AND request_id=$2',
+          'SELECT goal_id, response_json FROM goal_savings_requests WHERE user_id=$1 AND request_id=$2',
           [req.user.id, reqId]
         );
         if (existingReq.rows && existingReq.rows[0]) {
+          if (Number(existingReq.rows[0].goal_id) !== id) {
+            return { status: 409, body: { error: 'request_id already used for a different goal' } };
+          }
           return { status: 200, body: existingReq.rows[0].response_json };
         }
       }
@@ -193,9 +198,9 @@ router.post('/goals/:id/savings', auth, async (req, res) => {
       }
 
       const updatedGoalRes = await client.query(
-        `UPDATE goals SET saved=$1, original_saved=$2, original_currency=$3
-         WHERE id=$4 AND user_id=$5 RETURNING *`,
-        [newSaved, newSaved, userCurrCode, id, req.user.id]
+        `UPDATE goals SET saved=$1, original_target=$2, original_saved=$3, original_currency=$4
+         WHERE id=$5 AND user_id=$6 RETURNING *`,
+        [newSaved, target, newSaved, userCurrCode, id, req.user.id]
       );
       const updatedGoal = updatedGoalRes.rows[0];
 
