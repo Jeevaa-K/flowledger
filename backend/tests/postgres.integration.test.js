@@ -57,7 +57,8 @@ describe('Real PostgreSQL Integration & Security Regressions', () => {
     let user2Id = null;
 
     // ── 1. Authentication ──────────────────────────────────────
-    describe('Auth workflows', () => {('Registers user 1 successfully', async () => {
+    describe('Auth workflows', () => {
+      itDb('Registers user 1 successfully', async () => {
         const res = await request(app)
           .post('/api/auth/register')
           .send(user1);
@@ -68,7 +69,9 @@ describe('Real PostgreSQL Integration & Security Regressions', () => {
         const setCookie = res.headers['set-cookie'];
         expect(setCookie).toBeDefined();
         user1Cookie = setCookie.find(c => c.startsWith(`${COOKIE_NAME}=`));
-      });('Registers user 2 successfully', async () => {
+      });
+
+      itDb('Registers user 2 successfully', async () => {
         const res = await request(app)
           .post('/api/auth/register')
           .send(user2);
@@ -76,23 +79,31 @@ describe('Real PostgreSQL Integration & Security Regressions', () => {
         user2Id = res.body.user.id;
         const setCookie = res.headers['set-cookie'];
         user2Cookie = setCookie.find(c => c.startsWith(`${COOKIE_NAME}=`));
-      });('Duplicate email registration returns 409 Conflict', async () => {
+      });
+
+      itDb('Duplicate email registration returns 409 Conflict', async () => {
         const res = await request(app)
           .post('/api/auth/register')
           .send(user1);
         expect(res.status).toBe(409);
-      });('Login with valid credentials sets session cookie', async () => {
+      });
+
+      itDb('Login with valid credentials sets session cookie', async () => {
         const res = await request(app)
           .post('/api/auth/login')
           .send({ email: user1.email, password: user1.password });
         expect(res.status).toBe(200);
         expect(res.body.user.email).toBe(user1.email);
-      });('Login with wrong password returns 401 Unauthorized', async () => {
+      });
+
+      itDb('Login with wrong password returns 401 Unauthorized', async () => {
         const res = await request(app)
           .post('/api/auth/login')
           .send({ email: user1.email, password: 'WrongPassword999' });
         expect(res.status).toBe(401);
-      });('GET /api/auth/me returns current user info', async () => {
+      });
+
+      itDb('GET /api/auth/me returns current user info', async () => {
         const res = await request(app)
           .get('/api/auth/me')
           .set('Cookie', user1Cookie);
@@ -103,7 +114,8 @@ describe('Real PostgreSQL Integration & Security Regressions', () => {
     });
 
     // ── 2. Security Regression: Delete account without password ─
-    describe('Security Regression: Delete account without password', () => {('Fails with 400 when deleting account without password', async () => {
+    describe('Security Regression: Delete account without password', () => {
+      itDb('Fails with 400 when deleting account without password', async () => {
         const res = await request(app)
           .delete('/api/auth/account')
           .set('Cookie', user1Cookie)
@@ -115,7 +127,9 @@ describe('Real PostgreSQL Integration & Security Regressions', () => {
         const check = await db.get('SELECT * FROM users WHERE id=$1', [user1Id]);
         expect(check).toBeDefined();
         expect(check.email).toBe(user1.email);
-      });('Fails with 403 when deleting account with incorrect password', async () => {
+      });
+
+      itDb('Fails with 403 when deleting account with incorrect password', async () => {
         const res = await request(app)
           .delete('/api/auth/account')
           .set('Cookie', user1Cookie)
@@ -131,7 +145,9 @@ describe('Real PostgreSQL Integration & Security Regressions', () => {
 
     // ── 3. Transactions & buildTransactionFilters ──────────────
     describe('Transactions and Filtering', () => {
-      let txnId = null;('Creates an expense and income transaction', async () => {
+      let txnId = null;
+
+      itDb('Creates an expense and income transaction', async () => {
         const resExp = await request(app)
           .post('/api/transactions')
           .set('Cookie', user1Cookie)
@@ -158,7 +174,9 @@ describe('Real PostgreSQL Integration & Security Regressions', () => {
             date: '2026-03-01'
           });
         expect(resInc.status).toBe(201);
-      });('Lists transactions with parameterized filters (buildTransactionFilters)', async () => {
+      });
+
+      itDb('Lists transactions with parameterized filters (buildTransactionFilters)', async () => {
         const res = await request(app)
           .get('/api/transactions?type=expense&category=Groceries&search=Weekly')
           .set('Cookie', user1Cookie);
@@ -166,14 +184,18 @@ describe('Real PostgreSQL Integration & Security Regressions', () => {
         expect(Array.isArray(res.body)).toBe(true);
         expect(res.body.length).toBe(1);
         expect(res.body[0].description).toBe('Weekly Groceries');
-      });('Exports CSV with same filters (buildTransactionFilters)', async () => {
+      });
+
+      itDb('Exports CSV with same filters (buildTransactionFilters)', async () => {
         const res = await request(app)
           .get('/api/transactions/export-csv?type=expense&category=Groceries')
           .set('Cookie', user1Cookie);
         expect(res.status).toBe(200);
         expect(res.headers['content-type']).toMatch(/text\/csv/);
         expect(res.text).toContain('Weekly Groceries');
-      });('Updates a transaction', async () => {
+      });
+
+      itDb('Updates a transaction', async () => {
         const res = await request(app)
           .put(`/api/transactions/${txnId}`)
           .set('Cookie', user1Cookie)
@@ -186,7 +208,9 @@ describe('Real PostgreSQL Integration & Security Regressions', () => {
           });
         expect(res.status).toBe(200);
         expect(res.body.description).toBe('Organic Groceries');
-      });('Deletes a transaction', async () => {
+      });
+
+      itDb('Deletes a transaction', async () => {
         const res = await request(app)
           .delete(`/api/transactions/${txnId}`)
           .set('Cookie', user1Cookie);
@@ -198,7 +222,9 @@ describe('Real PostgreSQL Integration & Security Regressions', () => {
 
     // ── 4. Budgets ─────────────────────────────────────────────
     describe('Budgets Management', () => {
-      let budgetId = null;('Creates and lists category budgets', async () => {
+      let budgetId = null;
+
+      itDb('Creates and lists category budgets', async () => {
         if (!isDbConnected) return;
         const res = await request(app)
           .post('/api/budgets')
@@ -215,13 +241,17 @@ describe('Real PostgreSQL Integration & Security Regressions', () => {
         const b = list.body.find(item => item.category === 'Food');
         expect(b).toBeDefined();
         expect(Number(b.monthly_limit)).toBe(8000);
-      });('Budget suggestions route returns targets', async () => {
+      });
+
+      itDb('Budget suggestions route returns targets', async () => {
         const res = await request(app)
           .get('/api/budgets/suggest')
           .set('Cookie', user1Cookie);
         expect(res.status).toBe(200);
         expect(Array.isArray(res.body.suggestions)).toBe(true);
-      });('Deletes a budget', async () => {
+      });
+
+      itDb('Deletes a budget', async () => {
         const res = await request(app)
           .delete(`/api/budgets/${budgetId}`)
           .set('Cookie', user1Cookie);
@@ -236,7 +266,9 @@ describe('Real PostgreSQL Integration & Security Regressions', () => {
       let group1Id = null;
       let group2Id = null;
       let group1Members = [];
-      let group2Members = [];('User 1 creates Group 1 and User 2 creates Group 2', async () => {
+      let group2Members = [];
+
+      itDb('User 1 creates Group 1 and User 2 creates Group 2', async () => {
         const res1 = await request(app)
           .post('/api/groups')
           .set('Cookie', user1Cookie)
@@ -255,7 +287,9 @@ describe('Real PostgreSQL Integration & Security Regressions', () => {
         group2Members = await db.all('SELECT * FROM group_members WHERE group_id=$1', [group2Id]);
         expect(group1Members.length).toBe(2);
         expect(group2Members.length).toBe(2);
-      });('Security Regression: Reject expense if payer belongs to a DIFFERENT group', async () => {
+      });
+
+      itDb('Security Regression: Reject expense if payer belongs to a DIFFERENT group', async () => {
         const wrongPayerId = group2Members[0].id;
         const res = await request(app)
           .post(`/api/groups/${group1Id}/expenses`)
@@ -268,7 +302,9 @@ describe('Real PostgreSQL Integration & Security Regressions', () => {
           });
         expect(res.status).toBe(400);
         expect(res.body.error).toMatch(/does not belong to this group/i);
-      });('Security Regression: Reject expense if split member belongs to a DIFFERENT group', async () => {
+      });
+
+      itDb('Security Regression: Reject expense if split member belongs to a DIFFERENT group', async () => {
         const validPayerId = group1Members[0].id;
         const wrongSplitMemberId = group2Members[0].id;
         const res = await request(app)
@@ -285,7 +321,9 @@ describe('Real PostgreSQL Integration & Security Regressions', () => {
           });
         expect(res.status).toBe(400);
         expect(res.body.error).toMatch(/does not belong to this group/i);
-      });('Allows valid expense with equal split among group members', async () => {
+      });
+
+      itDb('Allows valid expense with equal split among group members', async () => {
         const validPayerId = group1Members[0].id;
         const res = await request(app)
           .post(`/api/groups/${group1Id}/expenses`)
@@ -308,7 +346,9 @@ describe('Real PostgreSQL Integration & Security Regressions', () => {
 
     // ── 6. Recurring & Interval Subscription Detection ─────────
     describe('Recurring and Subscription Detection', () => {
-      let recId = null;('Creates recurring rule', async () => {
+      let recId = null;
+
+      itDb('Creates recurring rule', async () => {
         const res = await request(app)
           .post('/api/recurring')
           .set('Cookie', user1Cookie)
@@ -322,7 +362,9 @@ describe('Real PostgreSQL Integration & Security Regressions', () => {
           });
         expect(res.status).toBe(201);
         recId = res.body.id;
-      });('Detects subscriptions only with 3+ occurrences and regular intervals (ignores two coffees)', async () => {
+      });
+
+      itDb('Detects subscriptions only with 3+ occurrences and regular intervals (ignores two coffees)', async () => {
         // 1. Insert 3 monthly transactions for "Gym Membership" (gap ~30 days)
         await db.run(
           `INSERT INTO transactions (user_id, description, amount, type, category, date) VALUES
@@ -357,7 +399,9 @@ describe('Real PostgreSQL Integration & Security Regressions', () => {
         // Coffee must NOT be detected!
         const coffee = res.body.find(d => d.description.toLowerCase().includes('coffee'));
         expect(coffee).toBeUndefined();
-      });('Deletes recurring rule', async () => {
+      });
+
+      itDb('Deletes recurring rule', async () => {
         const res = await request(app)
           .delete(`/api/recurring/${recId}`)
           .set('Cookie', user1Cookie);
@@ -526,7 +570,8 @@ describe('Real PostgreSQL Integration & Security Regressions', () => {
     });
 
     // ── 8. Clean up Account with Password ──────────────────────
-    describe('Account deletion with password', () => {('Successfully deletes user 1 with valid password', async () => {
+    describe('Account deletion with password', () => {
+      itDb('Successfully deletes user 1 with valid password', async () => {
         if (!isDbConnected) return;
         const res = await request(app)
           .delete('/api/auth/account')
