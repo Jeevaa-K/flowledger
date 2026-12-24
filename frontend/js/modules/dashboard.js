@@ -1,4 +1,4 @@
-import { State } from './state.js';
+import { State, getUserDateParts } from './state.js';
 
 export const DashboardModule = {
   _dashReqSeq: 0,
@@ -17,9 +17,16 @@ export const DashboardModule = {
     if (cl) cl.textContent = `${months[reqMonth - 1]} ${reqYear}`;
 
     const kpiIds = ['kpiBalance', 'kpiIncome', 'kpiExpense', 'kpiSavings'];
-    kpiIds.forEach(id => document.getElementById(id)?.classList.add('is-loading'));
+    kpiIds.forEach(id => {
+      const el = document.getElementById(id);
+      if (el) {
+        el.classList.add('is-loading');
+        el.setAttribute('aria-busy', 'true');
+      }
+    });
 
-    const isCurrentMonth = reqMonth === (new Date().getMonth() + 1) && reqYear === new Date().getFullYear();
+    const userNow = getUserDateParts();
+    const isCurrentMonth = reqMonth === userNow.month && reqYear === userNow.year;
     const [summaryRes, txnsRes, budgetsRes] = await Promise.allSettled([
       API.get(`/summary?month=${reqMonth}&year=${reqYear}`),
       API.get('/transactions?limit=6&sort=created_desc'),
@@ -27,6 +34,14 @@ export const DashboardModule = {
     ]);
 
     if (reqSeq !== this._dashReqSeq || reqMonth !== State.month || reqYear !== State.year) return;
+
+    kpiIds.forEach(id => {
+      const el = document.getElementById(id);
+      if (el) {
+        el.classList.remove('is-loading');
+        el.removeAttribute('aria-busy');
+      }
+    });
 
     const setText = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
     const summary = summaryRes.status === 'fulfilled' ? summaryRes.value : null;
@@ -41,7 +56,6 @@ export const DashboardModule = {
       setText('kpiIncome', fmt(summary.income));
       setText('kpiExpense', fmt(summary.expense));
       setText('kpiSavings', summary.savingsRate + '%');
-      kpiIds.forEach(id => document.getElementById(id)?.classList.remove('is-loading'));
 
       const sr = parseFloat(summary.savingsRate);
       setText('savingsStatus', sr >= 30 ? 'Excellent!' : sr >= 15 ? 'Good job!' : sr > 0 ? 'Keep improving' : 'No savings yet');
@@ -85,7 +99,25 @@ export const DashboardModule = {
       this.updateHealthScore(summary, budgets, State.accounts);
     } else {
       console.error('Dashboard summary error:', summaryRes.reason);
-      kpiIds.forEach(id => document.getElementById(id)?.classList.remove('is-loading'));
+      setText('kpiBalance', '—');
+      const balEl = document.getElementById('kpiBalance');
+      if (balEl) balEl.classList.remove('negative');
+      setText('kpiIncome', '—');
+      setText('kpiExpense', '—');
+      setText('kpiSavings', '—');
+      setText('savingsStatus', 'Unavailable');
+      const badge = document.getElementById('balanceBadge');
+      if (badge) { badge.textContent = 'Unavailable'; badge.className = 'kpi-badge'; }
+      setText('incomeCount', 'Unavailable');
+      setText('expenseCount', 'Unavailable');
+      const fb = document.getElementById('forecastBanner');
+      const fa = document.getElementById('forecastBannerAmt');
+      const fb2 = document.getElementById('forecastBadge');
+      const fa2 = document.getElementById('forecastAmt');
+      if (fb) fb.style.display = 'none';
+      if (fa) fa.textContent = '';
+      if (fb2) fb2.style.display = 'none';
+      if (fa2) fa2.textContent = '';
       UI.toast('Could not load monthly summary', 'error');
     }
 
