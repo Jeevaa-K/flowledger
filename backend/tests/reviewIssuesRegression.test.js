@@ -33,16 +33,18 @@ describe('Project Review Issue Register regressions (FL-01 .. FL-08)', () => {
   test('FL-01: PgRateLimitStore shares hit counters across multiple instances', async () => {
     const table = new Map();
     pool.query.mockImplementation(async (sql, params) => {
-      if (sql.includes('INSERT INTO rate_limits')) {
-        const key = params[0];
+      const queryText = typeof sql === 'string' ? sql : sql.text;
+      const queryParams = typeof sql === 'string' ? params : sql.values;
+      if (queryText.includes('INSERT INTO rate_limits')) {
+        const key = queryParams[0];
         const prev = table.get(key);
         const hits = prev ? prev.hits + 1 : 1;
         const resetAt = prev ? prev.resetAt : new Date(Date.now() + 60000);
         table.set(key, { hits, resetAt });
         return { rows: [{ hits, reset_at: resetAt }] };
       }
-      if (sql.includes('DELETE FROM rate_limits')) {
-        table.delete(params[0]);
+      if (queryText.includes('DELETE FROM rate_limits')) {
+        table.delete(queryParams[0]);
         return { rows: [] };
       }
       return { rows: [] };
@@ -262,5 +264,49 @@ describe('Project Review Issue Register regressions (FL-01 .. FL-08)', () => {
 
     expect(res.status).toBe(409);
     expect(res.body.error).toMatch(/already been logged/i);
+  });
+
+  test('FL-04: JPY uses 0 minor-unit decimals in convertCurrency and transaction validation', async () => {
+    const { getCurrencyDecimals, convertCurrency } = require('../src/services/currency');
+    expect(getCurrencyDecimals('JPY')).toBe(0);
+    expect(getCurrencyDecimals('USD')).toBe(2);
+
+    const conv = convertCurrency(10.12, 'USD', 'JPY', 150.123);
+    expect(Number.isInteger(conv.converted)).toBe(true);
+
+    const jwt = require('jsonwebtoken');
+    const token = jwt.sign({ id: 1, email: 'u@example.com', token_version: 1 }, process.env.JWT_SECRET);
+    db.get.mockResolvedValueOnce({ id: 1, email: 'u@example.com', currency: 'INR', timezone: 'Asia/Kolkata', token_version: 1 });
+
+    const res = await request(app)
+      .post('/api/transactions')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        description: 'Tokyo Ramen',
+        amount: 100.5,
+        currency: 'JPY',
+        type: 'expense',
+        category: 'Food',
+        date: '2026-12-20'
+      });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe('Invalid amount');
+  });
+
+  test('FL-01: PgRateLimitStore passes query_timeout and rejects excess new keys when fallback map is full', async () => {
+    const store = new PgRateLimitStore('auth', { queryTimeoutMs: 750 });
+    store.init({ windowMs: 60000 });
+    for (let i = 0; i < 10000; i++) {
+      store._fallback.set(`auth:active-${i}`, { hits: 1, resetTimeMs: Date.now() + 60000 });
+    }
+    pool.query.mockRejectedValueOnce(new Error('timeout'));
+    const errSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const res = await store.increment('new-attacker-ip');
+    errSpy.mockRestore();
+
+    expect(pool.query).toHaveBeenCalledWith(expect.objectContaining({ query_timeout: 750 }));
+    expect(res.totalHits).toBe(Number.MAX_SAFE_INTEGER);
+    expect(store._fallback.has('auth:active-0')).toBe(true);
   });
 });
