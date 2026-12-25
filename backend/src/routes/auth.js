@@ -122,14 +122,20 @@ router.post('/auth/register', registerLimiter, async (req, res) => {
     if (existing) return res.status(409).json({ error: 'Email already registered' });
 
     const hash = await bcrypt.hash(password, 10);
-    // Direct INSERT with UNIQUE constraint on lower(email) prevents race-condition duplicates
-    const user = await db.get(
-      'INSERT INTO users (name, email, password, token_version) VALUES ($1, $2, $3, 1) RETURNING id, name, email, currency, theme, ai_consent, token_version',
-      [name.trim(), normalizedEmail, hash]
-    );
+    // Atomic user + default account creation so a partial failure never leaves an orphan user
+    const user = await withTransaction(async (client) => {
+      const uRes = await client.query(
+        'INSERT INTO users (name, email, password, token_version) VALUES ($1, $2, $3, 1) RETURNING id, name, email, currency, theme, ai_consent, token_version',
+        [name.trim(), normalizedEmail, hash]
+      );
+      const createdUser = uRes.rows[0];
+      await client.query(
+        `INSERT INTO accounts (user_id, name, type, currency) VALUES ($1, 'Main Account', 'cash', 'INR')`,
+        [createdUser.id]
+      );
+      return createdUser;
+    });
 
-    // Every user starts with one default account so the account picker is never empty
-    await db.run(`INSERT INTO accounts (user_id, name, type, currency) VALUES ($1, 'Main Account', 'cash', 'INR')`, [user.id]);
     issueSession(res, user, req);
     res.status(201).json({ user });
   } catch (e) {
@@ -170,11 +176,18 @@ router.post('/auth/demo', demoLimiter, async (req, res) => {
     let shouldSeed = false;
     if (!user) {
       const hash = await bcrypt.hash(demoPassword, 10);
-      user = await db.get(
-        'INSERT INTO users (name, email, password, token_version) VALUES ($1, $2, $3, 1) RETURNING *',
-        ['Demo User', demoEmail, hash]
-      );
-      await db.run(`INSERT INTO accounts (user_id, name, type, currency) VALUES ($1, 'Main Checking', 'bank', 'INR')`, [user.id]);
+      user = await withTransaction(async (client) => {
+        const uRes = await client.query(
+          'INSERT INTO users (name, email, password, token_version) VALUES ($1, $2, $3, 1) RETURNING *',
+          ['Demo User', demoEmail, hash]
+        );
+        const created = uRes.rows[0];
+        await client.query(
+          `INSERT INTO accounts (user_id, name, type, currency) VALUES ($1, 'Main Checking', 'bank', 'INR')`,
+          [created.id]
+        );
+        return created;
+      });
       shouldSeed = true;
     } else if (process.env.NODE_ENV !== 'test') {
       const cnt = await db.get('SELECT COUNT(*)::int as c FROM transactions WHERE user_id=$1', [user.id]);
@@ -282,15 +295,37 @@ router.put('/auth/profile', auth, async (req, res) => {
           [req.user.id]
         )).rows || [];
 
-        for (const t of txns) {
-          const origAmt = (t.original_amount !== null && t.original_amount !== undefined)
-            ? parseFloat(t.original_amount)
-            : parseFloat(t.amount);
-          const origCurr = t.original_currency ? normalizeCurrency(t.original_currency).code : fromCode;
-          const conv = convertCurrency(origAmt, origCurr, toCode);
+        if (txns.length > 0) {
+          const ids = [];
+          const amounts = [];
+          const rates = [];
+          const origAmounts = [];
+          const origCurrs = [];
+          for (const t of txns) {
+            const origAmt = (t.original_amount !== null && t.original_amount !== undefined)
+              ? parseFloat(t.original_amount)
+              : parseFloat(t.amount);
+            const origCurr = t.original_currency ? normalizeCurrency(t.original_currency).code : fromCode;
+            const conv = convertCurrency(origAmt, origCurr, toCode);
+            ids.push(t.id);
+            amounts.push(conv.converted);
+            rates.push(conv.rate);
+            origAmounts.push(origAmt);
+            origCurrs.push(origCurr);
+          }
+          // Set-based single UPDATE for all transactions to avoid O(N) round-trips on large accounts
           await client.query(
-            'UPDATE transactions SET amount=$1, exchange_rate=$2, original_amount=$3, original_currency=$4 WHERE id=$5',
-            [conv.converted, conv.rate, origAmt, origCurr, t.id]
+            `UPDATE transactions AS t
+             SET amount = v.amount,
+                 exchange_rate = v.rate,
+                 original_amount = v.orig_amt,
+                 original_currency = v.orig_curr
+             FROM (
+               SELECT * FROM UNNEST($1::int[], $2::numeric[], $3::numeric[], $4::numeric[], $5::text[])
+               AS x(id, amount, rate, orig_amt, orig_curr)
+             ) AS v
+             WHERE t.id = v.id AND t.user_id = $6`,
+            [ids, amounts, rates, origAmounts, origCurrs, req.user.id]
           );
         }
         for (const a of accs) {

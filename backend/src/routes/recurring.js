@@ -353,8 +353,12 @@ router.post('/recurring/:id/log', auth, async (req, res) => {
 
       const txnRes = await client.query(
         `INSERT INTO transactions
-           (user_id, description, amount, type, category, date, account_id, original_amount, original_currency, exchange_rate, tags)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING *`,
+           (user_id, description, amount, type, category, date, account_id, original_amount, original_currency, exchange_rate, tags, recurring_rule_id, recurring_occurrence_date)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+         ON CONFLICT (recurring_rule_id, recurring_occurrence_date)
+         WHERE recurring_rule_id IS NOT NULL AND recurring_occurrence_date IS NOT NULL
+         DO NOTHING
+         RETURNING *`,
         [
           req.user.id,
           rule.description,
@@ -366,9 +370,14 @@ router.post('/recurring/:id/log', auth, async (req, res) => {
           origAmt,
           ruleCurr,
           conv.rate,
-          rule.tags || []
+          rule.tags || [],
+          rule.id,
+          txDate
         ]
       );
+      if (!txnRes.rows || !txnRes.rows[0]) {
+        return { status: 409, body: { error: 'This occurrence has already been logged' } };
+      }
 
       let updatedNext = currentNext;
       if (!currentNext || txDate >= currentNext) {

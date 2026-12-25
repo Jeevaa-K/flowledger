@@ -17,7 +17,11 @@ function logStartupReadiness() {
 
 const app = createApp();
 
-initDB()
+const bootPromise = process.env.SKIP_AUTO_MIGRATE === 'true'
+  ? Promise.resolve()
+  : initDB();
+
+bootPromise
   .then(() => {
     initFxRates().catch(err => console.warn('FX init warning:', err.message));
     startRecurringJob();

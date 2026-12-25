@@ -585,12 +585,15 @@ router.get('/export/monthly-csv', auth, async (req, res) => {
     const m = parsed.ym;
     const { start, end } = getMonthDateRange(m);
 
+    const MAX_EXPORT_ROWS = 50000;
     const rows = await db.all(
-      `SELECT * FROM transactions WHERE user_id=$1 AND date >= $2 AND date <= $3 ORDER BY date DESC`,
+      `SELECT date, description, category, type, amount FROM transactions WHERE user_id=$1 AND date >= $2 AND date <= $3 ORDER BY date DESC LIMIT ${MAX_EXPORT_ROWS + 1}`,
       [user.id, start, end]
     );
+    const truncated = rows.length > MAX_EXPORT_ROWS;
+    const exportRows = truncated ? rows.slice(0, MAX_EXPORT_ROWS) : rows;
     const lines = ['Date,Description,Category,Type,Amount'];
-    for (const r of rows) {
+    for (const r of exportRows) {
       lines.push([
         csvField(toDateString(r.date)),
         csvField(r.description),
@@ -601,6 +604,8 @@ router.get('/export/monthly-csv', auth, async (req, res) => {
     }
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="statement-${m}.csv"`);
+    res.setHeader('Access-Control-Expose-Headers', 'X-Export-Truncated');
+    res.setHeader('X-Export-Truncated', truncated ? 'true' : 'false');
     res.send('\uFEFF' + lines.join('\r\n'));
   } catch (e) { safeError(res, e, 'Monthly CSV export'); }
 });
@@ -625,7 +630,13 @@ router.get('/export/pdf', auth, async (req, res) => {
     const expRow = await db.get(`SELECT COALESCE(SUM(amount),0) as t FROM transactions WHERE user_id=$1 AND type='expense' AND date >= $2 AND date <= $3`, [user.id, start, end]);
     const inc = parseFloat(incRow?.t || 0);
     const exp = parseFloat(expRow?.t || 0);
-    const txns = await db.all(`SELECT * FROM transactions WHERE user_id=$1 AND date >= $2 AND date <= $3 ORDER BY date DESC`, [user.id, start, end]);
+    const MAX_PDF_ROWS = 2000;
+    const rawTxns = await db.all(
+      `SELECT date, description, category, type, amount FROM transactions WHERE user_id=$1 AND date >= $2 AND date <= $3 ORDER BY date DESC LIMIT ${MAX_PDF_ROWS + 1}`,
+      [user.id, start, end]
+    );
+    const pdfTruncated = rawTxns.length > MAX_PDF_ROWS;
+    const txns = pdfTruncated ? rawTxns.slice(0, MAX_PDF_ROWS) : rawTxns;
     const cats = await db.all(`SELECT category, SUM(amount) as total FROM transactions WHERE user_id=$1 AND type='expense' AND date >= $2 AND date <= $3 GROUP BY category ORDER BY total DESC`, [user.id, start, end]);
     const userInfo = await db.get('SELECT name,email FROM users WHERE id=$1', [user.id]);
 
@@ -634,6 +645,8 @@ router.get('/export/pdf', auth, async (req, res) => {
     const doc = new PDFDocument({ margin: 50, size: 'A4' });
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="flowledger-${m}.pdf"`);
+    res.setHeader('Access-Control-Expose-Headers', 'X-Export-Truncated');
+    res.setHeader('X-Export-Truncated', pdfTruncated ? 'true' : 'false');
     doc.on('error', err => console.error('PDF stream error:', err.message));
     doc.pipe(res);
 
@@ -696,6 +709,12 @@ router.get('/export/pdf', auth, async (req, res) => {
         .text(`${t.type === 'income' ? '+' : '-'}${pdfCurrPrefix}${Number(t.amount).toLocaleString(loc)}`, 430, ty, { width: 115, align: 'right' });
       ty += 16;
     });
+
+    if (pdfTruncated) {
+      if (ty + 24 > 750) doc.addPage();
+      doc.fontSize(9).font('Helvetica-Oblique').fillColor('#6b7280')
+        .text(`Note: Transaction list capped at ${MAX_PDF_ROWS} rows. Use CSV export for full history.`, 50, Math.min(ty + 10, 750));
+    }
 
     doc.end();
   } catch (e) {

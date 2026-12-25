@@ -251,6 +251,23 @@ const MIGRATIONS = [
       await client.query(`ALTER TABLE recurring ADD COLUMN IF NOT EXISTS anchor_day INTEGER`);
       await client.query(`UPDATE recurring SET anchor_day = EXTRACT(DAY FROM next_date)::int WHERE anchor_day IS NULL AND next_date IS NOT NULL`);
     }
+  },
+  {
+    version: 4,
+    name: '004_rate_limits_fx_meta_and_recurring_idempotency',
+    up: async (client) => {
+      await client.query(`CREATE TABLE IF NOT EXISTS rate_limits (
+        key TEXT PRIMARY KEY,
+        hits INTEGER NOT NULL DEFAULT 1,
+        reset_at TIMESTAMPTZ NOT NULL
+      )`);
+      await client.query(`CREATE INDEX IF NOT EXISTS idx_rate_limits_reset_at ON rate_limits (reset_at)`);
+      await client.query(`ALTER TABLE transactions ADD COLUMN IF NOT EXISTS rate_source TEXT`);
+      await client.query(`ALTER TABLE transactions ADD COLUMN IF NOT EXISTS rate_as_of TEXT`);
+      await client.query(`ALTER TABLE transactions ADD COLUMN IF NOT EXISTS recurring_rule_id INTEGER REFERENCES recurring(id) ON DELETE SET NULL`);
+      await client.query(`ALTER TABLE transactions ADD COLUMN IF NOT EXISTS recurring_occurrence_date DATE`);
+      await client.query(`CREATE UNIQUE INDEX IF NOT EXISTS idx_transactions_recurring_occurrence ON transactions (recurring_rule_id, recurring_occurrence_date) WHERE recurring_rule_id IS NOT NULL AND recurring_occurrence_date IS NOT NULL`);
+    }
   }
 ];
 

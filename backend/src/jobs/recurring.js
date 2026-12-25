@@ -101,8 +101,11 @@ async function processDueRecurring() {
           const txDate = currentDue.toISOString().slice(0, 10);
           await client.query(
             `INSERT INTO transactions
-               (user_id, description, amount, type, category, date, account_id, original_amount, original_currency, exchange_rate, tags)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+               (user_id, description, amount, type, category, date, account_id, original_amount, original_currency, exchange_rate, tags, recurring_rule_id, recurring_occurrence_date)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+             ON CONFLICT (recurring_rule_id, recurring_occurrence_date)
+             WHERE recurring_rule_id IS NOT NULL AND recurring_occurrence_date IS NOT NULL
+             DO NOTHING`,
             [
               r.user_id,
               r.description,
@@ -114,7 +117,9 @@ async function processDueRecurring() {
               origAmt,
               ruleCurr,
               conv.rate,
-              r.tags || []
+              r.tags || [],
+              r.id,
+              txDate
             ]
           );
           currentDue = addPeriod(currentDue, r.frequency, effectiveAnchor);
