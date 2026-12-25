@@ -9,12 +9,12 @@ const fs = require('fs');
 const path = require('path');
 
 const indexPath = path.resolve(__dirname, '..', 'frontend', 'index.html');
-const existingMetaRe = /\s*<meta\s+name=["']api-base-url["'][^>]*>\r?\n?/i;
+const existingMetaRe = /[ \t]*<meta\s+name=["']api-base-url["'][^>]*>\r?\n?/i;
 
 if (process.argv.includes('--reset')) {
   const html = fs.readFileSync(indexPath, 'utf8');
   if (existingMetaRe.test(html)) {
-    fs.writeFileSync(indexPath, html.replace(existingMetaRe, '\n'), 'utf8');
+    fs.writeFileSync(indexPath, html.replace(existingMetaRe, ''), 'utf8');
     console.log('Removed api-base-url meta tag from frontend/index.html');
   } else {
     console.log('frontend/index.html already clean (no api-base-url meta tag).');
@@ -53,7 +53,7 @@ let html = fs.readFileSync(indexPath, 'utf8');
 const metaTag = `<meta name="api-base-url" content="${rawUrl}" />`;
 
 if (existingMetaRe.test(html)) {
-  html = html.replace(existingMetaRe, `\n  ${metaTag}\n`);
+  html = html.replace(existingMetaRe, `  ${metaTag}\n`);
 } else {
   html = html.replace('</head>', `  ${metaTag}\n</head>`);
 }
