@@ -25,6 +25,159 @@
   outline-offset: 2px;
 }
 
+/* ─── Interactive Feature Tour / Spotlight Tutorial ──────────────────────── */
+.tour-spotlight {
+  position: fixed;
+  z-index: 9990;
+  border-radius: 12px;
+  pointer-events: none;
+  box-shadow: 0 0 0 9999px rgba(15, 23, 42, 0.62), 0 0 0 3px var(--brand, #6366F1), 0 0 24px rgba(99, 102, 241, 0.45);
+  transition: top 0.34s cubic-bezier(0.22, 1, 0.36, 1),
+              left 0.34s cubic-bezier(0.22, 1, 0.36, 1),
+              width 0.34s cubic-bezier(0.22, 1, 0.36, 1),
+              height 0.34s cubic-bezier(0.22, 1, 0.36, 1),
+              opacity 0.22s ease;
+  animation: tourPulse 2.1s infinite ease-in-out;
+}
+@keyframes tourPulse {
+  0%, 100% {
+    box-shadow: 0 0 0 9999px rgba(15, 23, 42, 0.62), 0 0 0 3px var(--brand, #6366F1), 0 0 18px rgba(99, 102, 241, 0.35);
+  }
+  50% {
+    box-shadow: 0 0 0 9999px rgba(15, 23, 42, 0.62), 0 0 0 5px #818CF8, 0 0 30px rgba(99, 102, 241, 0.65);
+  }
+}
+
+.tour-card {
+  position: fixed;
+  z-index: 9995;
+  width: min(360px, calc(100vw - 24px));
+  background: var(--surface, #FFFFFF);
+  color: var(--text-primary, #0F172A);
+  border: 1px solid var(--border, #E2E8F0);
+  border-radius: 16px;
+  padding: 18px 20px 16px;
+  box-shadow: 0 24px 48px -12px rgba(15, 23, 42, 0.28), 0 0 0 1px rgba(99, 102, 241, 0.14);
+  transition: top 0.32s cubic-bezier(0.22, 1, 0.36, 1),
+              left 0.32s cubic-bezier(0.22, 1, 0.36, 1),
+              opacity 0.22s ease,
+              transform 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.tour-card.entering {
+  opacity: 0;
+  transform: translateY(8px) scale(0.98);
+}
+.tour-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.tour-step-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--brand, #6366F1);
+  background: var(--brand-tint, #EEF2FF);
+  border: 1px solid var(--brand-border, #C7D2FE);
+  padding: 3px 9px;
+  border-radius: 999px;
+}
+.tour-close-btn {
+  background: transparent;
+  border: none;
+  color: var(--text-tertiary, #94A3B8);
+  font-size: 18px;
+  line-height: 1;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.tour-close-btn:hover {
+  background: var(--surface-sunken, #F1F5F9);
+  color: var(--text-primary, #0F172A);
+}
+.tour-progress-track {
+  width: 100%;
+  height: 4px;
+  background: var(--surface-sunken, #F1F5F9);
+  border-radius: 999px;
+  overflow: hidden;
+  margin-bottom: 12px;
+}
+.tour-progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--brand, #6366F1), #818CF8);
+  border-radius: 999px;
+  transition: width 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.tour-title {
+  font-family: 'Plus Jakarta Sans', 'Inter', sans-serif;
+  font-size: 15.5px;
+  font-weight: 700;
+  color: var(--text-primary, #0F172A);
+  margin: 0 0 6px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.tour-desc {
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-secondary, #475569);
+  margin: 0 0 14px;
+}
+.tour-tip {
+  font-size: 11.5px;
+  color: var(--text-secondary, #475569);
+  background: var(--surface-sunken, #F1F5F9);
+  border-radius: 8px;
+  padding: 7px 10px;
+  margin-bottom: 14px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.tour-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.tour-nav-btns {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.tour-trigger-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  border: 1px solid var(--border, #E2E8F0);
+  background: var(--surface, #FFFFFF);
+  color: var(--text-secondary, #475569);
+  cursor: pointer;
+  transition: all 0.18s ease;
+}
+.tour-trigger-btn:hover {
+  border-color: var(--brand, #6366F1);
+  color: var(--brand, #6366F1);
+  background: var(--brand-tint, #EEF2FF);
+  transform: translateY(-1px);
+}
+
 /* ─── Design Tokens ──────────────────────────────────────────────────────── */
 :root {
   /* Base surfaces */
