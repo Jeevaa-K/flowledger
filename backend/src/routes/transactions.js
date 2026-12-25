@@ -146,23 +146,39 @@ router.post('/transactions', auth, async (req, res) => {
       ? parseFloat(original_amount)
       : amt;
     let rate = 1.0;
+    let rateSource = 'identity';
+    let rateAsOf = null;
 
     if (inputCurr.code !== userBase.code) {
       if (exchange_rate !== undefined && exchange_rate !== null && exchange_rate !== '' && (!Number.isFinite(parseFloat(exchange_rate)) || parseFloat(exchange_rate) <= 0)) {
         return res.status(400).json({ error: 'Invalid exchange rate' });
       }
       const conv = convertCurrency(origAmount, inputCurr.code, userBase.code, exchange_rate);
+      if ((conv.isFallback || conv.isStale) && (req.body.require_live_fx === true || process.env.ALLOW_STALE_FX === 'false') && req.body.confirm_stale_fx !== true) {
+        return res.status(422).json({
+          error: `FX rates are ${conv.isFallback ? 'using static fallback' : 'stale'} (as of ${conv.rateAsOf}). Confirm stale FX or provide a custom exchange_rate.`,
+          code: 'STALE_FX_RATE',
+          fxMeta: { rateSource: conv.rateSource, rateAsOf: conv.rateAsOf, isFallback: conv.isFallback, isStale: conv.isStale }
+        });
+      }
       baseAmount = conv.converted;
       rate = conv.rate;
+      rateSource = conv.rateSource;
+      rateAsOf = conv.rateAsOf;
+      if (typeof res.setHeader === 'function') {
+        res.setHeader('X-FX-Rate-Source', String(rateSource));
+        res.setHeader('X-FX-Stale', conv.isFallback || conv.isStale ? 'true' : 'false');
+      }
     } else if (exchange_rate && Number.isFinite(parseFloat(exchange_rate)) && parseFloat(exchange_rate) > 0) {
       rate = parseFloat(exchange_rate);
+      rateSource = 'custom';
     }
 
     const cleanCat = normalizeCategory(category.trim(), STANDARD_CATEGORIES, category.trim());
     const row = await db.get(
-      `INSERT INTO transactions (user_id,description,amount,type,category,date,account_id,tags,notes,original_amount,original_currency,exchange_rate)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
-      [req.user.id, description.trim(), baseAmount, type, cleanCat, date, accId, sanitizeTags(tags), notes ? notes.trim() : null, origAmount, inputCurr.code, rate]
+      `INSERT INTO transactions (user_id,description,amount,type,category,date,account_id,tags,notes,original_amount,original_currency,exchange_rate,rate_source,rate_as_of)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,
+      [req.user.id, description.trim(), baseAmount, type, cleanCat, date, accId, sanitizeTags(tags), notes ? notes.trim() : null, origAmount, inputCurr.code, rate, rateSource, rateAsOf]
     );
     res.status(201).json(row);
   } catch (e) {
@@ -246,10 +262,23 @@ router.post('/transactions/split', auth, async (req, res) => {
     }
 
     let rate = 1.0;
+    let rateSource = 'identity';
+    let rateAsOf = null;
+    let fxMeta = { rateSource: 'identity', rateAsOf: null, isFallback: false, isStale: false };
     let totalBaseCents = totalOrigCents;
     if (inputCurr.code !== userBase.code) {
       const conv = convertCurrency(totalOrigCents / 100, inputCurr.code, userBase.code, exchange_rate);
+      if ((conv.isFallback || conv.isStale) && (req.body.require_live_fx === true || process.env.ALLOW_STALE_FX === 'false') && req.body.confirm_stale_fx !== true) {
+        return res.status(422).json({
+          error: `FX rates are ${conv.isFallback ? 'using static fallback' : 'stale'} (as of ${conv.rateAsOf}). Confirm stale FX or provide a custom exchange_rate.`,
+          code: 'STALE_FX_RATE',
+          fxMeta: { rateSource: conv.rateSource, rateAsOf: conv.rateAsOf, isFallback: conv.isFallback, isStale: conv.isStale }
+        });
+      }
       rate = conv.rate;
+      rateSource = conv.rateSource;
+      rateAsOf = conv.rateAsOf;
+      fxMeta = { rateSource: conv.rateSource, rateAsOf: conv.rateAsOf, isFallback: conv.isFallback, isStale: conv.isStale };
       totalBaseCents = Math.round(conv.converted * 100);
     }
 
@@ -288,8 +317,8 @@ router.post('/transactions/split', auth, async (req, res) => {
         const combinedNote = s.note || userNote || `Part of split bill "${description.trim()}" (${sym}${(totalOrigCents / 100).toFixed(2)})`;
 
         const insertRes = await client.query(
-          `INSERT INTO transactions (user_id, description, amount, type, category, date, account_id, tags, notes, split_id, original_amount, original_currency, exchange_rate)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING *`,
+          `INSERT INTO transactions (user_id, description, amount, type, category, date, account_id, tags, notes, split_id, original_amount, original_currency, exchange_rate, rate_source, rate_as_of)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING *`,
           [
             req.user.id,
             partDesc.slice(0, 500),
@@ -303,7 +332,9 @@ router.post('/transactions/split', auth, async (req, res) => {
             splitId,
             s.origAmt,
             inputCurr.code,
-            rate
+            rate,
+            rateSource,
+            rateAsOf
           ]
         );
         rows.push(insertRes.rows[0]);
@@ -318,6 +349,7 @@ router.post('/transactions/split', auth, async (req, res) => {
       original_total_amount: totalOrigCents / 100,
       original_currency: inputCurr.code,
       exchange_rate: rate,
+      fxMeta,
       count: createdRows.length,
       transactions: createdRows
     });
@@ -402,6 +434,8 @@ router.put('/transactions/:id', auth, async (req, res) => {
       : (existing.exchange_rate ? parseFloat(existing.exchange_rate) : 1.0);
     if (!Number.isFinite(rate) || rate <= 0) rate = 1.0;
 
+    let rateSource = existing.rate_source || null;
+    let rateAsOf = existing.rate_as_of || null;
     let origAmt;
     if (currency !== undefined || original_amount !== undefined || exchange_rate !== undefined) {
       if (origCurr !== userBase.code) {
@@ -410,10 +444,21 @@ router.put('/transactions/:id', auth, async (req, res) => {
           : (amount !== undefined ? parseFloat(amount) : parseFloat(existing.original_amount ?? existing.amount));
         const customRate = exchange_rate !== undefined && exchange_rate !== null && exchange_rate !== '' ? rate : null;
         const conv = convertCurrency(origAmt, origCurr, userBase.code, customRate);
+        if ((conv.isFallback || conv.isStale) && (req.body.require_live_fx === true || process.env.ALLOW_STALE_FX === 'false') && req.body.confirm_stale_fx !== true) {
+          return res.status(422).json({
+            error: `FX rates are ${conv.isFallback ? 'using static fallback' : 'stale'} (as of ${conv.rateAsOf}). Confirm stale FX or provide a custom exchange_rate.`,
+            code: 'STALE_FX_RATE',
+            fxMeta: { rateSource: conv.rateSource, rateAsOf: conv.rateAsOf, isFallback: conv.isFallback, isStale: conv.isStale }
+          });
+        }
         amt = conv.converted;
         rate = conv.rate;
+        rateSource = conv.rateSource;
+        rateAsOf = conv.rateAsOf;
       } else {
         rate = 1.0;
+        rateSource = 'identity';
+        rateAsOf = null;
         origCurr = userBase.code;
         origAmt = amount !== undefined
           ? parseFloat(amount)
@@ -428,6 +473,8 @@ router.put('/transactions/:id', auth, async (req, res) => {
         origCurr = userBase.code;
         origAmt = amt;
         rate = 1.0;
+        rateSource = 'identity';
+        rateAsOf = null;
       }
     } else {
       origAmt = existing.original_amount !== null && existing.original_amount !== undefined
@@ -437,9 +484,10 @@ router.put('/transactions/:id', auth, async (req, res) => {
 
     const row = await db.get(
       `UPDATE transactions SET description=$1,amount=$2,type=$3,category=$4,date=$5,
-         account_id=$6, tags=$7, notes=$8, original_amount=$9, original_currency=$10, exchange_rate=$11
-       WHERE id=$12 AND user_id=$13 RETURNING *`,
-      [finalDesc, amt, finalType, finalCat, finalDate, accId, tagsVal, finalNotes, origAmt, origCurr, rate, id, req.user.id]
+         account_id=$6, tags=$7, notes=$8, original_amount=$9, original_currency=$10, exchange_rate=$11,
+         rate_source=$12, rate_as_of=$13
+       WHERE id=$14 AND user_id=$15 RETURNING *`,
+      [finalDesc, amt, finalType, finalCat, finalDate, accId, tagsVal, finalNotes, origAmt, origCurr, rate, rateSource, rateAsOf, id, req.user.id]
     );
     res.json(row);
   } catch (e) {

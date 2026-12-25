@@ -58,7 +58,7 @@ function getPreviousMonth(timezone = 'Asia/Kolkata', date = new Date()) {
 
 const { CATEGORY_ALIASES } = require('./constants/categories');
 
-const MAX_AMOUNT = 1e10; // 10 billion upper bound to prevent numeric overflow/abuse
+const MAX_AMOUNT = 1e9; // 1 billion upper bound to prevent numeric overflow/UI chart distortion
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 
 function parsePositiveIntId(val) {
@@ -71,7 +71,15 @@ function parsePositiveIntId(val) {
 }
 
 function isValidAmount(val, { allowZero = false, allowNegative = false } = {}) {
-  const num = typeof val === 'number' ? val : parseFloat(val);
+  let num = NaN;
+  if (typeof val === 'number') {
+    num = val;
+  } else if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (/^-?\d+(?:\.\d+)?$/.test(trimmed)) {
+      num = Number(trimmed);
+    }
+  }
   if (!Number.isFinite(num)) return false;
   if (Math.abs(num) > MAX_AMOUNT) return false;
   if (!allowNegative && num < 0) return false;
