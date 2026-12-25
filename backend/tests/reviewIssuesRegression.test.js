@@ -202,4 +202,65 @@ describe('Project Review Issue Register regressions (FL-01 .. FL-08)', () => {
     );
     expect(txnUpdates).toHaveLength(1);
   });
+
+  test('FL-01/FL-02: PgRateLimitStore uses local fallback on DB error and supports batched cleanupExpired', async () => {
+    const store = new PgRateLimitStore('auth');
+    store.init({ windowMs: 60000 });
+    pool.query.mockRejectedValueOnce(new Error('DB connection lost')).mockRejectedValueOnce(new Error('DB connection lost'));
+
+    const errSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const h1 = await store.increment('ip-down');
+    const h2 = await store.increment('ip-down');
+    errSpy.mockRestore();
+
+    expect(h1.totalHits).toBe(1);
+    expect(h2.totalHits).toBe(2);
+
+    pool.query.mockResolvedValueOnce({ rowCount: 42 });
+    const deleted = await PgRateLimitStore.cleanupExpired(500);
+    expect(deleted).toBe(42);
+    expect(pool.query).toHaveBeenLastCalledWith(
+      expect.stringContaining('DELETE FROM rate_limits'),
+      [500]
+    );
+  });
+
+  test('FL-04: isValidAmount enforces minor-unit decimal precision', () => {
+    expect(isValidAmount('10.12')).toBe(true);
+    expect(isValidAmount('10.123')).toBe(false);
+    expect(isValidAmount('1000', { maxDecimals: 0 })).toBe(true);
+    expect(isValidAmount('1000.5', { maxDecimals: 0 })).toBe(false);
+  });
+
+  test('FL-07: POST /recurring/:id/log returns 409 on ON CONFLICT duplicate occurrence', async () => {
+    const jwt = require('jsonwebtoken');
+    const token = jwt.sign({ id: 1, email: 'u@example.com', token_version: 1 }, process.env.JWT_SECRET);
+
+    db.get.mockResolvedValueOnce({ id: 1, email: 'u@example.com', currency: 'INR', timezone: 'Asia/Kolkata', token_version: 1 });
+    db.run
+      .mockResolvedValueOnce({
+        rows: [{
+          id: 9,
+          user_id: 1,
+          description: 'Gym',
+          amount: 1000,
+          type: 'expense',
+          category: 'Health',
+          frequency: 'monthly',
+          next_date: '2026-06-15',
+          account_id: 3,
+          tags: []
+        }]
+      })
+      .mockResolvedValueOnce({ rows: [{ id: 3 }] })
+      .mockResolvedValueOnce({ rows: [] }); // ON CONFLICT DO NOTHING returned 0 rows
+
+    const res = await request(app)
+      .post('/api/recurring/9/log')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ date: '2026-06-15' });
+
+    expect(res.status).toBe(409);
+    expect(res.body.error).toMatch(/already been logged/i);
+  });
 });
