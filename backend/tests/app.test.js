@@ -233,13 +233,13 @@ describe('currency change – amount conversion', () => {
 
     // Find the UPDATE transactions call
     const txnUpdate = db.run.mock.calls.find(
-      (c) => typeof c[0] === 'string' && c[0].includes('UPDATE transactions SET amount')
+      (c) => typeof c[0] === 'string' && c[0].includes('UPDATE transactions')
     );
     expect(txnUpdate).toBeDefined();
 
     // conv.amount = original input (8450); conv.converted = 8450 / 84.5 ≈ 100.00
     // The saved amount must NOT equal 8450 (the raw input) – it must be the converted value
-    const savedAmount = txnUpdate[1][0];
+    const savedAmount = Array.isArray(txnUpdate[1][1]) ? txnUpdate[1][1][0] : txnUpdate[1][0];
     expect(savedAmount).not.toBe(8450);
     expect(savedAmount).toBeCloseTo(100, 0); // 8450 INR → ~$100 USD at fallback rate
 
