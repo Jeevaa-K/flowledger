@@ -25,18 +25,13 @@ router.get('/export/csv', auth, async (req, res) => {
   const user = req.user;
   try {
     const MAX_EXPORT_ROWS = 50000;
-    const rows = await db.all(
-      `SELECT date, type, category, description, amount, original_amount, original_currency, notes, tags
-       FROM transactions WHERE user_id=$1 ORDER BY date DESC LIMIT ${MAX_EXPORT_ROWS + 1}`,
-      [user.id]
-    );
-    const truncated = rows.length > MAX_EXPORT_ROWS;
-    const exportRows = truncated ? rows.slice(0, MAX_EXPORT_ROWS) : rows;
+    const CHUNK_SIZE = 2000;
     const todayStr = getUserToday(user.timezone);
-    const lines = ['Date,Type,Category,Description,Amount,OriginalAmount,OriginalCurrency,Notes,Tags'];
-    for (const r of exportRows) {
+    const headerLine = 'Date,Type,Category,Description,Amount,OriginalAmount,OriginalCurrency,Notes,Tags';
+
+    const formatRow = (r) => {
       const tags = Array.isArray(r.tags) ? r.tags.join(';') : '';
-      lines.push([
+      return [
         csvField(toDateString(r.date)),
         csvField(r.type),
         csvField(r.category),
@@ -46,13 +41,47 @@ router.get('/export/csv', auth, async (req, res) => {
         csvField(r.original_currency || ''),
         csvField(r.notes || ''),
         csvField(tags)
-      ].join(','));
+      ].join(',');
+    };
+
+    if (typeof res.write === 'function' && typeof res.end === 'function') {
+      const countProbe = await db.get(
+        `SELECT COUNT(*)::int AS c FROM (SELECT 1 FROM transactions WHERE user_id=$1 LIMIT ${MAX_EXPORT_ROWS + 1}) sub`,
+        [user.id]
+      );
+      const truncated = Number(countProbe?.c || 0) > MAX_EXPORT_ROWS;
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="expenses-${todayStr}.csv"`);
+      res.setHeader('Access-Control-Expose-Headers', 'X-Export-Truncated');
+      res.setHeader('X-Export-Truncated', truncated ? 'true' : 'false');
+      res.write('\uFEFF' + headerLine + '\r\n');
+      for (let offset = 0; offset < MAX_EXPORT_ROWS; offset += CHUNK_SIZE) {
+        const limit = Math.min(CHUNK_SIZE, MAX_EXPORT_ROWS - offset);
+        const rows = await db.all(
+          `SELECT date, type, category, description, amount, original_amount, original_currency, notes, tags
+           FROM transactions WHERE user_id=$1 ORDER BY date DESC, id DESC LIMIT $2 OFFSET $3`,
+          [user.id, limit, offset]
+        );
+        if (!rows.length) break;
+        res.write(rows.map(formatRow).join('\r\n') + '\r\n');
+        if (rows.length < limit) break;
+      }
+      res.end();
+      return;
     }
+
+    const rows = await db.all(
+      `SELECT date, type, category, description, amount, original_amount, original_currency, notes, tags
+       FROM transactions WHERE user_id=$1 ORDER BY date DESC, id DESC LIMIT ${MAX_EXPORT_ROWS + 1}`,
+      [user.id]
+    );
+    const truncated = rows.length > MAX_EXPORT_ROWS;
+    const exportRows = truncated ? rows.slice(0, MAX_EXPORT_ROWS) : rows;
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="expenses-${todayStr}.csv"`);
     res.setHeader('Access-Control-Expose-Headers', 'X-Export-Truncated');
     res.setHeader('X-Export-Truncated', truncated ? 'true' : 'false');
-    res.send('\uFEFF' + lines.join('\r\n'));
+    res.send('\uFEFF' + [headerLine, ...exportRows.map(formatRow)].join('\r\n'));
   } catch (e) { safeError(res, e, 'CSV export'); }
 });
 
@@ -586,27 +615,53 @@ router.get('/export/monthly-csv', auth, async (req, res) => {
     const { start, end } = getMonthDateRange(m);
 
     const MAX_EXPORT_ROWS = 50000;
+    const CHUNK_SIZE = 2000;
+    const headerLine = 'Date,Description,Category,Type,Amount';
+
+    const formatMonthlyRow = (r) => [
+      csvField(toDateString(r.date)),
+      csvField(r.description),
+      csvField(r.category),
+      csvField(r.type),
+      r.amount
+    ].join(',');
+
+    if (typeof res.write === 'function' && typeof res.end === 'function') {
+      const countProbe = await db.get(
+        `SELECT COUNT(*)::int AS c FROM (SELECT 1 FROM transactions WHERE user_id=$1 AND date >= $2 AND date <= $3 LIMIT ${MAX_EXPORT_ROWS + 1}) sub`,
+        [user.id, start, end]
+      );
+      const truncated = Number(countProbe?.c || 0) > MAX_EXPORT_ROWS;
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="statement-${m}.csv"`);
+      res.setHeader('Access-Control-Expose-Headers', 'X-Export-Truncated');
+      res.setHeader('X-Export-Truncated', truncated ? 'true' : 'false');
+      res.write('\uFEFF' + headerLine + '\r\n');
+      for (let offset = 0; offset < MAX_EXPORT_ROWS; offset += CHUNK_SIZE) {
+        const limit = Math.min(CHUNK_SIZE, MAX_EXPORT_ROWS - offset);
+        const rows = await db.all(
+          `SELECT date, description, category, type, amount FROM transactions WHERE user_id=$1 AND date >= $2 AND date <= $3 ORDER BY date DESC, id DESC LIMIT $4 OFFSET $5`,
+          [user.id, start, end, limit, offset]
+        );
+        if (!rows.length) break;
+        res.write(rows.map(formatMonthlyRow).join('\r\n') + '\r\n');
+        if (rows.length < limit) break;
+      }
+      res.end();
+      return;
+    }
+
     const rows = await db.all(
-      `SELECT date, description, category, type, amount FROM transactions WHERE user_id=$1 AND date >= $2 AND date <= $3 ORDER BY date DESC LIMIT ${MAX_EXPORT_ROWS + 1}`,
+      `SELECT date, description, category, type, amount FROM transactions WHERE user_id=$1 AND date >= $2 AND date <= $3 ORDER BY date DESC, id DESC LIMIT ${MAX_EXPORT_ROWS + 1}`,
       [user.id, start, end]
     );
     const truncated = rows.length > MAX_EXPORT_ROWS;
     const exportRows = truncated ? rows.slice(0, MAX_EXPORT_ROWS) : rows;
-    const lines = ['Date,Description,Category,Type,Amount'];
-    for (const r of exportRows) {
-      lines.push([
-        csvField(toDateString(r.date)),
-        csvField(r.description),
-        csvField(r.category),
-        csvField(r.type),
-        r.amount
-      ].join(','));
-    }
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="statement-${m}.csv"`);
     res.setHeader('Access-Control-Expose-Headers', 'X-Export-Truncated');
     res.setHeader('X-Export-Truncated', truncated ? 'true' : 'false');
-    res.send('\uFEFF' + lines.join('\r\n'));
+    res.send('\uFEFF' + [headerLine, ...exportRows.map(formatMonthlyRow)].join('\r\n'));
   } catch (e) { safeError(res, e, 'Monthly CSV export'); }
 });
 
