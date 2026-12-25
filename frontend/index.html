@@ -40,6 +40,7 @@
 
 </head>
 <body>
+<a href="#mainContent" class="skip-link">Skip to main content</a>
 
 <!-- SIDEBAR -->
 <aside class="sidebar" id="sidebar">
@@ -233,7 +234,7 @@
     </div>
   </header>
 
-  <main class="main">
+  <main class="main" id="mainContent" tabindex="-1">
 
     <!-- DASHBOARD -->
     <section class="page active" id="page-dashboard">
@@ -1003,7 +1004,7 @@
       <!-- GROUPS LIST VIEW -->
       <div id="groupsListView">
         <div class="page-header">
-          <div><h1 class="page-title">Group Splits</h1><p class="page-sub">Split bills, trips & shared expenses</p></div>
+          <div><h1 class="page-title">Group Splits</h1><p class="page-sub">Personal split ledger — track shared bills, trips &amp; balances from your account</p></div>
           <button class="btn-primary" id="openCreateGroupBtn">+ Create Group</button>
         </div>
         <div class="groups-grid" id="groupsGrid"></div>
@@ -1966,6 +1967,10 @@
       </div>
       <div class="auth-error" id="registerError" role="alert"></div>
       <button class="auth-btn" id="registerBtn">Create Account →</button>
+      <p style="margin-top:10px;font-size:11.5px;color:var(--text-secondary);text-align:center">
+        By creating an account, you agree to our
+        <button type="button" class="btn-link" id="openPrivacyFromAuth" style="font-size:11.5px;padding:0">Privacy, Data Retention &amp; Terms</button>.
+      </p>
     </div>
   </div>
 </div>
@@ -2025,6 +2030,9 @@
         </div>
       </div>
       <button class="btn-primary full" id="saveProfileBtn">Save Changes</button>
+      <div style="margin-top:10px;text-align:center">
+        <button type="button" class="btn-link" id="openPrivacyFromProfile" style="font-size:12px">Privacy, Data Retention &amp; AI Policy</button>
+      </div>
     </div>
     <!-- Password Tab -->
     <div class="profile-panel" id="ptab-password" role="tabpanel" style="display:none">
@@ -2056,6 +2064,27 @@
         </div>
       </div>
       <button class="btn-danger full" id="deleteAccountBtn" type="button">Delete My Account</button>
+    </div>
+  </div>
+</div>
+
+<!-- PRIVACY & DATA RETENTION MODAL -->
+<div class="modal-overlay" id="privacyModal" role="dialog" aria-modal="true" aria-labelledby="privacyModalTitle">
+  <div class="modal" style="max-width:560px">
+    <div class="modal-header">
+      <div class="modal-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="22" height="22"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></div>
+      <h2 class="modal-title" id="privacyModalTitle">Privacy, Data Retention &amp; Terms</h2>
+      <button class="modal-close" id="closePrivacyModal" type="button" aria-label="Close privacy policy">×</button>
+    </div>
+    <div style="font-size:13px;color:var(--text-secondary);line-height:1.6;max-height:60vh;overflow-y:auto;padding-right:4px">
+      <p><strong>What we store:</strong> Your account profile (name, email, currency, timezone), financial accounts, transactions, budgets, goals, recurring rules, and personal group split ledgers are stored in PostgreSQL.</p>
+      <p style="margin-top:10px"><strong>AI Data Sharing (Opt-In):</strong> External AI features powered by <strong>Groq</strong> (chat, receipt scan, SMS parser, monthly audit) are disabled by default. When you enable <em>AI Data Sharing</em> in Profile settings, only relevant transaction descriptions, amounts, and categories are sent to Groq; account numbers are redacted and your name is omitted.</p>
+      <p style="margin-top:10px"><strong>Retention &amp; Backups:</strong> Active account data is retained until you delete it. Production database backups are retained per the host backup schedule (typically 7–30 days) for disaster recovery.</p>
+      <p style="margin-top:10px"><strong>Your Controls (Export &amp; Deletion):</strong> You can export your transactions to CSV/PDF at any time, or permanently delete your account and all associated records from <em>Profile → Account → Delete My Account</em>.</p>
+      <p style="margin-top:10px"><strong>Support &amp; Security:</strong> For privacy questions or incident reports, contact the service administrator listed in your deployment's support channel or open a redacted issue via the repository bug template.</p>
+    </div>
+    <div style="margin-top:16px">
+      <button type="button" class="btn-primary full" id="closePrivacyBtn">Got it</button>
     </div>
   </div>
 </div>

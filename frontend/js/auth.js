@@ -617,4 +617,12 @@ const Auth = {
   }
 };
 
-document.addEventListener('DOMContentLoaded', () => Auth.init());
+document.addEventListener('DOMContentLoaded', () => {
+  Auth.init();
+  const openPrivacy = () => document.getElementById('privacyModal')?.classList.add('open');
+  const closePrivacy = () => document.getElementById('privacyModal')?.classList.remove('open');
+  document.getElementById('openPrivacyFromAuth')?.addEventListener('click', openPrivacy);
+  document.getElementById('openPrivacyFromProfile')?.addEventListener('click', openPrivacy);
+  document.getElementById('closePrivacyModal')?.addEventListener('click', closePrivacy);
+  document.getElementById('closePrivacyBtn')?.addEventListener('click', closePrivacy);
+});
