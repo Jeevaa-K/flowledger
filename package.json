@@ -8,6 +8,7 @@
     "build": "npm --prefix backend install",
     "dev": "npm --prefix backend run dev",
     "test": "npm --prefix backend test",
+    "cap:prepare": "node scripts/configure-mobile.js",
     "cap:add:android": "cap add android",
     "cap:add:ios": "cap add ios",
     "cap:sync": "cap sync",

@@ -44,8 +44,17 @@ jobs:
         working-directory: backend
         run: npm ci
 
-      - name: Check frontend JS syntax
-        run: node -e "const fs=require('fs'),path=require('path'),cp=require('child_process');function walk(d){for(const e of fs.readdirSync(d,{withFileTypes:true})){const p=path.join(d,e.name);if(e.isDirectory())walk(p);else if(p.endsWith('.js')&&!p.endsWith('.min.js'))cp.execFileSync(process.execPath,['--check',p],{stdio:'inherit'});}}walk('frontend/js');"
+      - name: Check frontend JS and Service Worker syntax
+        run: |
+          node -e "const fs=require('fs'),path=require('path'),cp=require('child_process');function walk(d){for(const e of fs.readdirSync(d,{withFileTypes:true})){const p=path.join(d,e.name);if(e.isDirectory())walk(p);else if(p.endsWith('.js')&&!p.endsWith('.min.js'))cp.execFileSync(process.execPath,['--check',p],{stdio:'inherit'});}}walk('frontend/js');cp.execFileSync(process.execPath,['--check','frontend/sw.js'],{stdio:'inherit'});"
+
+      - name: Check frontend HTML structure & accessibility baseline
+        run: node scripts/check-frontend-a11y.js
+
+      - name: Run dependency security audit
+        working-directory: backend
+        run: npm audit --omit=dev --audit-level=high
+        continue-on-error: true
 
       - name: Run Jest test suite (Unit & Real Postgres Integration)
         working-directory: backend
