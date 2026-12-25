@@ -36,6 +36,47 @@ function addPeriod(dateInput, frequency, anchorDay) {
   return new Date(Date.UTC(y, m - 1, d + 1));
 }
 
+async function insertRecurringOccurrence(client, {
+  userId,
+  description,
+  amount,
+  type,
+  category,
+  date,
+  accountId,
+  originalAmount,
+  originalCurrency,
+  exchangeRate,
+  tags,
+  recurringRuleId,
+  occurrenceDate
+}) {
+  return client.query(
+    `INSERT INTO transactions
+       (user_id, description, amount, type, category, date, account_id, original_amount, original_currency, exchange_rate, tags, recurring_rule_id, recurring_occurrence_date)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+     ON CONFLICT (recurring_rule_id, recurring_occurrence_date)
+     WHERE recurring_rule_id IS NOT NULL AND recurring_occurrence_date IS NOT NULL
+     DO NOTHING
+     RETURNING *`,
+    [
+      userId,
+      description,
+      amount,
+      type,
+      category,
+      date,
+      accountId,
+      originalAmount,
+      originalCurrency,
+      exchangeRate,
+      tags || [],
+      recurringRuleId,
+      occurrenceDate
+    ]
+  );
+}
+
 async function processDueRecurring() {
   let lockClient = null;
   let hasLock = false;
@@ -99,29 +140,21 @@ async function processDueRecurring() {
         while (currentDue.toISOString().slice(0, 10) <= today && iterations < 365) {
           iterations++;
           const txDate = currentDue.toISOString().slice(0, 10);
-          await client.query(
-            `INSERT INTO transactions
-               (user_id, description, amount, type, category, date, account_id, original_amount, original_currency, exchange_rate, tags, recurring_rule_id, recurring_occurrence_date)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-             ON CONFLICT (recurring_rule_id, recurring_occurrence_date)
-             WHERE recurring_rule_id IS NOT NULL AND recurring_occurrence_date IS NOT NULL
-             DO NOTHING`,
-            [
-              r.user_id,
-              r.description,
-              conv.converted,
-              r.type,
-              r.category,
-              txDate,
-              targetAccountId,
-              origAmt,
-              ruleCurr,
-              conv.rate,
-              r.tags || [],
-              r.id,
-              txDate
-            ]
-          );
+          await insertRecurringOccurrence(client, {
+            userId: r.user_id,
+            description: r.description,
+            amount: conv.converted,
+            type: r.type,
+            category: r.category,
+            date: txDate,
+            accountId: targetAccountId,
+            originalAmount: origAmt,
+            originalCurrency: ruleCurr,
+            exchangeRate: conv.rate,
+            tags: r.tags || [],
+            recurringRuleId: r.id,
+            occurrenceDate: txDate
+          });
           currentDue = addPeriod(currentDue, r.frequency, effectiveAnchor);
         }
 
@@ -148,4 +181,4 @@ function startRecurringJob() {
   cron.schedule('0 * * * *', processDueRecurring);
 }
 
-module.exports = { addPeriod, processDueRecurring, startRecurringJob };
+module.exports = { addPeriod, insertRecurringOccurrence, processDueRecurring, startRecurringJob };

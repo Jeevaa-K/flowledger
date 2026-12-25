@@ -11,7 +11,7 @@ const {
   parsePositiveIntId
 } = require('../utils');
 const { normalizeCurrency, convertCurrency, isSupportedCurrency } = require('../services/currency');
-const { addPeriod } = require('../jobs/recurring');
+const { addPeriod, insertRecurringOccurrence } = require('../jobs/recurring');
 const router = express.Router();
 
 // Allowlist of valid frequency values — rejects typos / unexpected strings
@@ -351,30 +351,21 @@ router.post('/recurring/:id/log', auth, async (req, res) => {
         ? { converted: Math.round(origAmt * storedRate * 100) / 100, rate: storedRate }
         : convertCurrency(origAmt, ruleCurr, userBase);
 
-      const txnRes = await client.query(
-        `INSERT INTO transactions
-           (user_id, description, amount, type, category, date, account_id, original_amount, original_currency, exchange_rate, tags, recurring_rule_id, recurring_occurrence_date)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-         ON CONFLICT (recurring_rule_id, recurring_occurrence_date)
-         WHERE recurring_rule_id IS NOT NULL AND recurring_occurrence_date IS NOT NULL
-         DO NOTHING
-         RETURNING *`,
-        [
-          req.user.id,
-          rule.description,
-          conv.converted,
-          rule.type,
-          rule.category,
-          txDate,
-          targetAccountId,
-          origAmt,
-          ruleCurr,
-          conv.rate,
-          rule.tags || [],
-          rule.id,
-          txDate
-        ]
-      );
+      const txnRes = await insertRecurringOccurrence(client, {
+        userId: req.user.id,
+        description: rule.description,
+        amount: conv.converted,
+        type: rule.type,
+        category: rule.category,
+        date: txDate,
+        accountId: targetAccountId,
+        originalAmount: origAmt,
+        originalCurrency: ruleCurr,
+        exchangeRate: conv.rate,
+        tags: rule.tags || [],
+        recurringRuleId: rule.id,
+        occurrenceDate: txDate
+      });
       if (!txnRes.rows || !txnRes.rows[0]) {
         return { status: 409, body: { error: 'This occurrence has already been logged' } };
       }

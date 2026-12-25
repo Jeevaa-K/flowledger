@@ -1,17 +1,18 @@
 // ── Currency and Foreign Exchange (FX) Service ───────────────────────
 const { db } = require('../db');
+const { isProd } = require('../config');
 
 const CURRENCIES = {
-  INR: { code: 'INR', symbol: '₹', name: 'Indian Rupee', flag: '🇮🇳', locale: 'en-IN' },
-  USD: { code: 'USD', symbol: '$', name: 'US Dollar', flag: '🇺🇸', locale: 'en-US' },
-  EUR: { code: 'EUR', symbol: '€', name: 'Euro', flag: '🇪🇺', locale: 'de-DE' },
-  GBP: { code: 'GBP', symbol: '£', name: 'British Pound', flag: '🇬🇧', locale: 'en-GB' },
-  AED: { code: 'AED', symbol: 'د.إ', name: 'UAE Dirham', flag: '🇦🇪', locale: 'ar-AE' },
-  CAD: { code: 'CAD', symbol: 'C$', name: 'Canadian Dollar', flag: '🇨🇦', locale: 'en-CA' },
-  AUD: { code: 'AUD', symbol: 'A$', name: 'Australian Dollar', flag: '🇦🇺', locale: 'en-AU' },
-  SGD: { code: 'SGD', symbol: 'S$', name: 'Singapore Dollar', flag: '🇸🇬', locale: 'en-SG' },
-  JPY: { code: 'JPY', symbol: '¥', name: 'Japanese Yen', flag: '🇯🇵', locale: 'ja-JP' },
-  CHF: { code: 'CHF', symbol: 'Fr', name: 'Swiss Franc', flag: '🇨🇭', locale: 'de-CH' }
+  INR: { code: 'INR', symbol: '₹', name: 'Indian Rupee', flag: '🇮🇳', locale: 'en-IN', decimals: 2 },
+  USD: { code: 'USD', symbol: '$', name: 'US Dollar', flag: '🇺🇸', locale: 'en-US', decimals: 2 },
+  EUR: { code: 'EUR', symbol: '€', name: 'Euro', flag: '🇪🇺', locale: 'de-DE', decimals: 2 },
+  GBP: { code: 'GBP', symbol: '£', name: 'British Pound', flag: '🇬🇧', locale: 'en-GB', decimals: 2 },
+  AED: { code: 'AED', symbol: 'د.إ', name: 'UAE Dirham', flag: '🇦🇪', locale: 'ar-AE', decimals: 2 },
+  CAD: { code: 'CAD', symbol: 'C$', name: 'Canadian Dollar', flag: '🇨🇦', locale: 'en-CA', decimals: 2 },
+  AUD: { code: 'AUD', symbol: 'A$', name: 'Australian Dollar', flag: '🇦🇺', locale: 'en-AU', decimals: 2 },
+  SGD: { code: 'SGD', symbol: 'S$', name: 'Singapore Dollar', flag: '🇸🇬', locale: 'en-SG', decimals: 2 },
+  JPY: { code: 'JPY', symbol: '¥', name: 'Japanese Yen', flag: '🇯🇵', locale: 'ja-JP', decimals: 0 },
+  CHF: { code: 'CHF', symbol: 'Fr', name: 'Swiss Franc', flag: '🇨🇭', locale: 'de-CH', decimals: 2 }
 };
 
 // Fallback reference rates (relative to 1 USD)
@@ -198,6 +199,54 @@ function getRateMetadata() {
   };
 }
 
+function getCurrencyDecimals(input) {
+  const meta = normalizeCurrency(input);
+  return Number.isInteger(meta.decimals) ? meta.decimals : 2;
+}
+
+function roundCurrencyAmount(amount, currencyInput) {
+  const decimals = getCurrencyDecimals(currencyInput);
+  const factor = 10 ** decimals;
+  return Math.round((Number(amount) || 0) * factor) / factor;
+}
+
+/**
+ * Central FX staleness policy for all currency-writing routes.
+ * Rejects stale/fallback FX in production (or when ALLOW_STALE_FX=false / require_live_fx=true)
+ * unless confirm_stale_fx=true is explicitly supplied.
+ */
+function enforceFxPolicy(conv, req, res) {
+  if (!conv) return { blocked: false };
+  const fxMeta = {
+    rateSource: conv.rateSource,
+    rateAsOf: conv.rateAsOf,
+    isFallback: Boolean(conv.isFallback),
+    isStale: Boolean(conv.isStale)
+  };
+  if (typeof res?.setHeader === 'function') {
+    res.setHeader('X-FX-Rate-Source', String(fxMeta.rateSource || 'unknown'));
+    res.setHeader('X-FX-Stale', fxMeta.isFallback || fxMeta.isStale ? 'true' : 'false');
+    if (fxMeta.rateAsOf) res.setHeader('X-FX-Rate-As-Of', String(fxMeta.rateAsOf));
+  }
+  const rejectStaleFx = Boolean(
+    req?.body?.require_live_fx === true ||
+    process.env.ALLOW_STALE_FX === 'false' ||
+    (isProd && process.env.ALLOW_STALE_FX !== 'true')
+  );
+  if ((fxMeta.isFallback || fxMeta.isStale) && rejectStaleFx && req?.body?.confirm_stale_fx !== true) {
+    return {
+      blocked: true,
+      status: 422,
+      body: {
+        error: `FX rates are ${fxMeta.isFallback ? 'using static fallback' : 'stale'} (as of ${fxMeta.rateAsOf}). Confirm stale FX or provide a custom exchange_rate.`,
+        code: 'STALE_FX_RATE',
+        fxMeta
+      }
+    };
+  }
+  return { blocked: false, fxMeta };
+}
+
 /**
  * Converts an amount from one currency to another.
  */
@@ -212,7 +261,7 @@ function convertCurrency(amount, fromInput, toInput, customRate = null) {
       from: fromMeta,
       to: toMeta,
       rate: 1.0,
-      converted: num,
+      converted: roundCurrencyAmount(num, toMeta.code),
       rateSource: 'identity',
       rateAsOf: null,
       isFallback: false,
@@ -226,7 +275,7 @@ function convertCurrency(amount, fromInput, toInput, customRate = null) {
     : getExchangeRate(fromMeta.code, toMeta.code);
 
   const meta = getRateMetadata();
-  const converted = Math.round(num * rate * 100) / 100;
+  const converted = roundCurrencyAmount(num * rate, toMeta.code);
   return {
     amount: num,
     from: fromMeta,
@@ -265,6 +314,9 @@ module.exports = {
   FX_STALE_THRESHOLD_MS,
   isSupportedCurrency,
   normalizeCurrency,
+  getCurrencyDecimals,
+  roundCurrencyAmount,
+  enforceFxPolicy,
   getExchangeRate,
   getRateMetadata,
   convertCurrency,

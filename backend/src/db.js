@@ -266,6 +266,18 @@ const MIGRATIONS = [
       await client.query(`ALTER TABLE transactions ADD COLUMN IF NOT EXISTS rate_as_of TEXT`);
       await client.query(`ALTER TABLE transactions ADD COLUMN IF NOT EXISTS recurring_rule_id INTEGER REFERENCES recurring(id) ON DELETE SET NULL`);
       await client.query(`ALTER TABLE transactions ADD COLUMN IF NOT EXISTS recurring_occurrence_date DATE`);
+      // Preflight dedupe: clear duplicate occurrence keys on legacy rows before creating the unique index
+      await client.query(`
+        UPDATE transactions t
+        SET recurring_rule_id = NULL, recurring_occurrence_date = NULL
+        WHERE t.recurring_rule_id IS NOT NULL
+          AND t.recurring_occurrence_date IS NOT NULL
+          AND t.id NOT IN (
+            SELECT MIN(id) FROM transactions
+            WHERE recurring_rule_id IS NOT NULL AND recurring_occurrence_date IS NOT NULL
+            GROUP BY recurring_rule_id, recurring_occurrence_date
+          )
+      `);
       await client.query(`CREATE UNIQUE INDEX IF NOT EXISTS idx_transactions_recurring_occurrence ON transactions (recurring_rule_id, recurring_occurrence_date) WHERE recurring_rule_id IS NOT NULL AND recurring_occurrence_date IS NOT NULL`);
     }
   }
