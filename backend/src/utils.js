@@ -70,7 +70,7 @@ function parsePositiveIntId(val) {
   return Number.isSafeInteger(num) && num > 0 && num <= 2147483647 ? num : null;
 }
 
-function isValidAmount(val, { allowZero = false, allowNegative = false } = {}) {
+function isValidAmount(val, { allowZero = false, allowNegative = false, maxDecimals = 2 } = {}) {
   let num = NaN;
   if (typeof val === 'number') {
     num = val;
@@ -84,6 +84,10 @@ function isValidAmount(val, { allowZero = false, allowNegative = false } = {}) {
   if (Math.abs(num) > MAX_AMOUNT) return false;
   if (!allowNegative && num < 0) return false;
   if (!allowZero && num === 0) return false;
+  if (Number.isInteger(maxDecimals) && maxDecimals >= 0) {
+    const factor = 10 ** maxDecimals;
+    if (Math.abs(Math.round(num * factor) - num * factor) > 1e-7) return false;
+  }
   return true;
 }
 

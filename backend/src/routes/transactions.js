@@ -16,6 +16,7 @@ const {
   buildTransactionFilters,
   normalizeCategory
 } = require('../utils');
+const { isProd } = require('../config');
 const { STANDARD_CATEGORIES } = require('../constants/categories');
 const { normalizeCurrency, convertCurrency, isSupportedCurrency } = require('../services/currency');
 const router = express.Router();
@@ -154,7 +155,8 @@ router.post('/transactions', auth, async (req, res) => {
         return res.status(400).json({ error: 'Invalid exchange rate' });
       }
       const conv = convertCurrency(origAmount, inputCurr.code, userBase.code, exchange_rate);
-      if ((conv.isFallback || conv.isStale) && (req.body.require_live_fx === true || process.env.ALLOW_STALE_FX === 'false') && req.body.confirm_stale_fx !== true) {
+      const rejectStaleFx = req.body.require_live_fx === true || process.env.ALLOW_STALE_FX === 'false' || (isProd && process.env.ALLOW_STALE_FX !== 'true');
+      if ((conv.isFallback || conv.isStale) && rejectStaleFx && req.body.confirm_stale_fx !== true) {
         return res.status(422).json({
           error: `FX rates are ${conv.isFallback ? 'using static fallback' : 'stale'} (as of ${conv.rateAsOf}). Confirm stale FX or provide a custom exchange_rate.`,
           code: 'STALE_FX_RATE',
@@ -168,6 +170,7 @@ router.post('/transactions', auth, async (req, res) => {
       if (typeof res.setHeader === 'function') {
         res.setHeader('X-FX-Rate-Source', String(rateSource));
         res.setHeader('X-FX-Stale', conv.isFallback || conv.isStale ? 'true' : 'false');
+        if (rateAsOf) res.setHeader('X-FX-Rate-As-Of', String(rateAsOf));
       }
     } else if (exchange_rate && Number.isFinite(parseFloat(exchange_rate)) && parseFloat(exchange_rate) > 0) {
       rate = parseFloat(exchange_rate);
@@ -268,7 +271,8 @@ router.post('/transactions/split', auth, async (req, res) => {
     let totalBaseCents = totalOrigCents;
     if (inputCurr.code !== userBase.code) {
       const conv = convertCurrency(totalOrigCents / 100, inputCurr.code, userBase.code, exchange_rate);
-      if ((conv.isFallback || conv.isStale) && (req.body.require_live_fx === true || process.env.ALLOW_STALE_FX === 'false') && req.body.confirm_stale_fx !== true) {
+      const rejectStaleFx = req.body.require_live_fx === true || process.env.ALLOW_STALE_FX === 'false' || (isProd && process.env.ALLOW_STALE_FX !== 'true');
+      if ((conv.isFallback || conv.isStale) && rejectStaleFx && req.body.confirm_stale_fx !== true) {
         return res.status(422).json({
           error: `FX rates are ${conv.isFallback ? 'using static fallback' : 'stale'} (as of ${conv.rateAsOf}). Confirm stale FX or provide a custom exchange_rate.`,
           code: 'STALE_FX_RATE',
@@ -444,7 +448,8 @@ router.put('/transactions/:id', auth, async (req, res) => {
           : (amount !== undefined ? parseFloat(amount) : parseFloat(existing.original_amount ?? existing.amount));
         const customRate = exchange_rate !== undefined && exchange_rate !== null && exchange_rate !== '' ? rate : null;
         const conv = convertCurrency(origAmt, origCurr, userBase.code, customRate);
-        if ((conv.isFallback || conv.isStale) && (req.body.require_live_fx === true || process.env.ALLOW_STALE_FX === 'false') && req.body.confirm_stale_fx !== true) {
+        const rejectStaleFx = req.body.require_live_fx === true || process.env.ALLOW_STALE_FX === 'false' || (isProd && process.env.ALLOW_STALE_FX !== 'true');
+        if ((conv.isFallback || conv.isStale) && rejectStaleFx && req.body.confirm_stale_fx !== true) {
           return res.status(422).json({
             error: `FX rates are ${conv.isFallback ? 'using static fallback' : 'stale'} (as of ${conv.rateAsOf}). Confirm stale FX or provide a custom exchange_rate.`,
             code: 'STALE_FX_RATE',

@@ -11,6 +11,13 @@ const useSharedRateLimitStore =
 
 const createStore = (prefix) => (useSharedRateLimitStore ? new PgRateLimitStore(prefix) : undefined);
 
+if (useSharedRateLimitStore) {
+  const cleanupTimer = setInterval(() => {
+    PgRateLimitStore.cleanupExpired(1000).catch(() => {});
+  }, 15 * 60 * 1000);
+  if (cleanupTimer.unref) cleanupTimer.unref();
+}
+
 // Scripts: same-origin files only — no inline script execution.
 // (Styles still allow 'unsafe-inline' because the UI uses style="" attributes.)
 // Hybrid & PWA: allows service worker, web manifest, and Capacitor native origins.
