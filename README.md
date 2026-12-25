@@ -9,6 +9,7 @@ assistant ("NOVA"). Node/Express + PostgreSQL backend, vanilla-JS frontend.
 cd backend
 cp .env.example .env     # then set JWT_SECRET (generate with: openssl rand -hex 64) and DATABASE_URL
 npm ci                   # clean lockfile install (or npm install)
+npm run migrate          # apply versioned schema migrations (or let server.js auto-migrate locally)
 npm run dev              # http://localhost:3001  (Windows: double-click start.bat)
 ```
 
@@ -35,7 +36,13 @@ npm run cap:add:android   # or cap:add:ios
 npm run cap:sync
 npm run cap:open:android  # or cap:open:ios
 ```
-Because `localhost` on a physical phone refers to the phone itself, point native builds to an **HTTPS** backend before packaging via `<meta name="api-base-url" content="https://your-backend-url">` in `frontend/index.html` or `localStorage.setItem('fl_api_url', 'https://your-backend-url')`, and configure `ALLOWED_ORIGINS` on the server. See [docs/OPERATIONS.md](docs/OPERATIONS.md) for the full mobile & deployment guide.
+Because `localhost` on a physical phone refers to the phone itself, configure an **HTTPS** backend before packaging:
+```bash
+FLOWLEDGER_API_URL=https://your-backend-url npm run cap:prepare
+npm run cap:sync
+npm run cap:reset   # removes injected meta tag so tracked frontend/index.html stays clean
+```
+Configure `ALLOWED_ORIGINS` on the server. See [docs/OPERATIONS.md](docs/OPERATIONS.md) for the full mobile & deployment guide.
 
 ## Project layout
 ```
@@ -64,20 +71,22 @@ frontend/                static SPA served by the backend
 - **CORS**: same-origin by default; other origins must be listed in `ALLOWED_ORIGINS`.
 - **CSP**: scripts only from `'self'` — no inline scripts.
 - **Database TLS**: verified by default in production (see `.env.example`).
-- **Rate limiting** (`backend/src/middleware/security.js`):
+- **Rate limiting** (`backend/src/middleware/security.js`, `rateLimitStore.js`):
+  - Uses shared PostgreSQL storage (`RATE_LIMIT_STORE=postgres`, default in production) with bounded in-memory emergency fallback on DB errors and periodic expired-row cleanup.
   - Auth endpoints (15 min window): `login` 15 (skips successful), `register` 10 (counts all), `forgot` 5 (counts all), `reset` 10 (skips successful), `demo` 30 (skips successful), `credential` 10 (skips successful).
   - General API: `1000 / 15 min` per session or IP (skips `/api/health`).
   - AI endpoints: `20 / 1 min` per user.
   - Password hashing via `bcryptjs`.
+- **Group Splits**: Personal split ledgers owned and managed by a single account owner (not shared multi-user workspaces).
 
 ## AI & Privacy
 - External AI features (Groq) are opt-in via **AI Data Sharing** (`ai_consent`) in Profile settings.
 - When enabled, relevant transaction descriptions, amounts, categories, and receipt/SMS text are sent to Groq (account numbers are redacted; your name is omitted). When disabled or unconfigured, FlowLedger uses local heuristics only.
 
 ## Operations & Deploying (Render)
-Set `NODE_ENV=production`, `JWT_SECRET`, `APP_URL`, `DATABASE_URL`, and optionally `GROQ_API_KEY`, `RESEND_API_KEY`, `EMAIL_FROM`.
+Set `NODE_ENV=production`, `JWT_SECRET`, `APP_URL`, `DATABASE_URL`, `SKIP_AUTO_MIGRATE=true`, `RATE_LIMIT_STORE=postgres`, and optionally `ALLOW_STALE_FX=false` (default in production), `GROQ_API_KEY`, `RESEND_API_KEY`, `EMAIL_FROM`. Run `npm --prefix backend run migrate` as the pre-deploy command.
 Health check path: `/api/health`.
-See [docs/OPERATIONS.md](docs/OPERATIONS.md) for the full environment variable matrix, Render production vs free-tier caveats, backup/restore procedures, and migration runbook.
+See [docs/OPERATIONS.md](docs/OPERATIONS.md) for the full environment variable matrix, Render production vs free-tier caveats, backup/restore procedures, migration runbook, and release/incident process.
 
 ## Support & Reporting Issues
 Use [the bug report template](.github/ISSUE_TEMPLATE/bug_report.md) and include your app version, platform/browser, local timezone, reproduction steps, and redacted logs. **Never** include passwords, reset links, full bank SMS, or unredacted financial exports.

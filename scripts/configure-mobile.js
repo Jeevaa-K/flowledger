@@ -1,11 +1,26 @@
 #!/usr/bin/env node
 /**
- * Build-time helper for Capacitor native mobile builds (FL-10).
+ * Build-time helper for Capacitor native mobile builds (FL-10, FL-15).
  * Validates FLOWLEDGER_API_URL (must be HTTPS and non-localhost in production)
  * and injects/updates <meta name="api-base-url" content="..."> in frontend/index.html.
+ * Use --reset after cap:sync to remove the injected meta tag so tracked files stay clean.
  */
 const fs = require('fs');
 const path = require('path');
+
+const indexPath = path.resolve(__dirname, '..', 'frontend', 'index.html');
+const existingMetaRe = /\s*<meta\s+name=["']api-base-url["'][^>]*>\r?\n?/i;
+
+if (process.argv.includes('--reset')) {
+  const html = fs.readFileSync(indexPath, 'utf8');
+  if (existingMetaRe.test(html)) {
+    fs.writeFileSync(indexPath, html.replace(existingMetaRe, '\n'), 'utf8');
+    console.log('Removed api-base-url meta tag from frontend/index.html');
+  } else {
+    console.log('frontend/index.html already clean (no api-base-url meta tag).');
+  }
+  process.exit(0);
+}
 
 const rawUrl = (process.env.FLOWLEDGER_API_URL || '').trim().replace(/\/+$/, '');
 const allowLocalhost = process.argv.includes('--allow-localhost');
@@ -34,16 +49,15 @@ if (!allowLocalhost && parsed.protocol !== 'https:') {
   process.exit(1);
 }
 
-const indexPath = path.resolve(__dirname, '..', 'frontend', 'index.html');
 let html = fs.readFileSync(indexPath, 'utf8');
 const metaTag = `<meta name="api-base-url" content="${rawUrl}" />`;
-const existingMetaRe = /<meta\s+name=["']api-base-url["'][^>]*>/i;
 
 if (existingMetaRe.test(html)) {
-  html = html.replace(existingMetaRe, metaTag);
+  html = html.replace(existingMetaRe, `\n  ${metaTag}\n`);
 } else {
   html = html.replace('</head>', `  ${metaTag}\n</head>`);
 }
 
 fs.writeFileSync(indexPath, html, 'utf8');
 console.log(`Configured frontend/index.html api-base-url -> ${rawUrl}`);
+console.log('Run "npm run cap:reset" after "npm run cap:sync" before committing.');

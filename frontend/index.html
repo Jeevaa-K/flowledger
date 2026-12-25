@@ -2078,10 +2078,10 @@
     </div>
     <div style="font-size:13px;color:var(--text-secondary);line-height:1.6;max-height:60vh;overflow-y:auto;padding-right:4px">
       <p><strong>What we store:</strong> Your account profile (name, email, currency, timezone), financial accounts, transactions, budgets, goals, recurring rules, and personal group split ledgers are stored in PostgreSQL.</p>
-      <p style="margin-top:10px"><strong>AI Data Sharing (Opt-In):</strong> External AI features powered by <strong>Groq</strong> (chat, receipt scan, SMS parser, monthly audit) are disabled by default. When you enable <em>AI Data Sharing</em> in Profile settings, only relevant transaction descriptions, amounts, and categories are sent to Groq; account numbers are redacted and your name is omitted.</p>
-      <p style="margin-top:10px"><strong>Retention &amp; Backups:</strong> Active account data is retained until you delete it. Production database backups are retained per the host backup schedule (typically 7–30 days) for disaster recovery.</p>
+      <p style="margin-top:10px"><strong>AI Data Sharing (Opt-In):</strong> External AI features powered by <strong>Groq</strong> are disabled by default. When you enable <em>AI Data Sharing</em> in Profile settings, FlowLedger may send: (1) AI chat prompts and recent transaction/budget/goal summaries, (2) receipt scanner text/images, (3) pasted bank SMS/UPI alert text (with account numbers automatically redacted), and (4) monthly CFO audit category totals and top merchant descriptions. Your name is never included.</p>
+      <p style="margin-top:10px"><strong>Retention &amp; Backups:</strong> Active account data is retained until you delete it. Automated database backup retention depends on your hosting plan (Render Starter: 7-day daily backups; free plans do not provide long-term backups). Deleted accounts are removed immediately from the primary database and age out as backups expire.</p>
       <p style="margin-top:10px"><strong>Your Controls (Export &amp; Deletion):</strong> You can export your transactions to CSV/PDF at any time, or permanently delete your account and all associated records from <em>Profile → Account → Delete My Account</em>.</p>
-      <p style="margin-top:10px"><strong>Support &amp; Security:</strong> For privacy questions or incident reports, contact the service administrator listed in your deployment's support channel or open a redacted issue via the repository bug template.</p>
+      <p style="margin-top:10px"><strong>Support &amp; Security:</strong> For privacy requests or incident reports, contact your deployment's designated service owner or submit a redacted report via the repository bug template (never include passwords, reset links, or unredacted bank SMS/exports).</p>
     </div>
     <div style="margin-top:16px">
       <button type="button" class="btn-primary full" id="closePrivacyBtn">Got it</button>
@@ -2259,7 +2259,7 @@
   <div class="modal">
     <div class="modal-header">
       <div class="modal-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="22" height="22"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></div>
-      <h2 class="modal-title" id="groupModalTitle">Create Shared Group</h2>
+      <h2 class="modal-title" id="groupModalTitle">Create Personal Split Group</h2>
       <button class="modal-close" id="closeGroupModal" type="button">×</button>
     </div>
     <div class="form-grid">

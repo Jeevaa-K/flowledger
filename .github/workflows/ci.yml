@@ -54,7 +54,15 @@ jobs:
       - name: Run dependency security audit
         working-directory: backend
         run: npm audit --omit=dev --audit-level=high
-        continue-on-error: true
+
+      - name: Run database migration CLI against Postgres 16
+        working-directory: backend
+        env:
+          NODE_ENV: test
+          JWT_SECRET: test-secret-test-secret-test-secret-1234-super-secure
+          DATABASE_URL: postgresql://postgres:password@localhost:5432/flowledger_test
+          DB_SSL: 'false'
+        run: npm run migrate
 
       - name: Run Jest test suite (Unit & Real Postgres Integration)
         working-directory: backend
