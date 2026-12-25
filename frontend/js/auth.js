@@ -625,4 +625,18 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('openPrivacyFromProfile')?.addEventListener('click', openPrivacy);
   document.getElementById('closePrivacyModal')?.addEventListener('click', closePrivacy);
   document.getElementById('closePrivacyBtn')?.addEventListener('click', closePrivacy);
+  if (typeof API !== 'undefined' && API.get) {
+    API.get('/auth/config').then((cfg) => {
+      if (!cfg) return;
+      const retEl = document.getElementById('privacyRetentionDetail');
+      if (retEl && Number.isFinite(cfg.backupRetentionDays) && cfg.backupRetentionDays > 0) {
+        retEl.textContent = `Automated database backups are retained for ${cfg.backupRetentionDays} day(s) by this deployment.`;
+      }
+      const supEl = document.getElementById('privacySupportDetail');
+      if (supEl && (cfg.supportEmail || cfg.supportUrl)) {
+        const contact = [cfg.supportEmail, cfg.supportUrl].filter(Boolean).join(' / ');
+        supEl.textContent = `For privacy requests or incident reports, contact ${contact}`;
+      }
+    }).catch(() => {});
+  }
 });

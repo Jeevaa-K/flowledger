@@ -95,7 +95,12 @@ async function seedDemoData(userId, timezone = 'Asia/Kolkata') {
 
 // ── Auth Routes ───────────────────────────────────────────────
 router.get('/auth/config', (req, res) => {
-  res.json({ demoEnabled: process.env.ENABLE_DEMO === 'true' });
+  res.json({
+    demoEnabled: process.env.ENABLE_DEMO === 'true',
+    supportEmail: process.env.SUPPORT_EMAIL || null,
+    supportUrl: process.env.SUPPORT_URL || null,
+    backupRetentionDays: process.env.BACKUP_RETENTION_DAYS ? Number(process.env.BACKUP_RETENTION_DAYS) : null
+  });
 });
 
 router.post('/auth/register', registerLimiter, async (req, res) => {

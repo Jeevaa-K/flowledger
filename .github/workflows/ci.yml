@@ -51,6 +51,12 @@ jobs:
       - name: Check frontend HTML structure & accessibility baseline
         run: node scripts/check-frontend-a11y.js
 
+      - name: Verify mobile URL prepare/reset cycle
+        run: |
+          FLOWLEDGER_API_URL=https://api.example.com npm run cap:prepare
+          npm run cap:reset
+          git diff --exit-code frontend/index.html
+
       - name: Run dependency security audit
         working-directory: backend
         run: npm audit --omit=dev --audit-level=high
